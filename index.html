@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>asciiWiring — ASCII Electrical Wiring Diagrams</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark">⌁</span>
+      <div>
+        <h1>asciiWiring</h1>
+        <p class="tagline">SoT → layout YAML → ASCII wiring diagrams</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <label class="btn btn-ghost file-btn" title="Chromium remembers last folder via File System Access API">
+        Upload SoT
+        <input type="file" id="file-input" accept=".md,.csv,.txt,text/csv,text/markdown" hidden />
+      </label>
+      <span id="work-banner" class="work-banner hidden" title="Current SoT document"></span>
+      <select id="example-select" class="select" title="Session documents and examples">
+        <option value="">Documents…</option>
+      </select>
+      <button type="button" id="btn-parse" class="btn btn-primary" title="Parse SoT and auto-layout">Generate</button>
+      <button type="button" id="btn-autolayout" class="btn" title="Re-run auto place &amp; route">Auto-layout</button>
+      <div class="menu">
+        <button type="button" id="btn-export" class="btn btn-accent">Download ▾</button>
+        <div id="export-menu" class="menu-panel hidden">
+          <button type="button" data-export="art-txt">ASCII art (.txt)</button>
+          <button type="button" data-export="art-md">ASCII art (.md)</button>
+          <button type="button" data-export="sot-md">SoT table (.md)</button>
+          <button type="button" data-export="sot-csv">SoT table (.csv)</button>
+          <button type="button" data-export="layout-yaml">Layout dossier (.yaml)</button>
+          <button type="button" data-export="bundle-md">Bundle art + SoT + layout (.md)</button>
+          <button type="button" data-export="bundle-txt">Bundle art + SoT + layout (.txt)</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left: switchable SoT | Geometry tweak panel -->
+    <section class="pane pane-left" aria-label="Editor pane">
+      <div class="pane-header pane-header-tabs">
+        <div class="lh-tabs" role="tablist" aria-label="Left pane mode">
+          <button type="button" class="lh-tab active" role="tab" data-lh="sot" aria-selected="true" id="tab-sot">SoT table</button>
+          <button type="button" class="lh-tab" role="tab" data-lh="gtp" aria-selected="false" id="tab-gtp">Geometry</button>
+        </div>
+        <div class="pane-tools">
+          <span id="parse-status" class="status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <!-- SoT view -->
+      <div id="view-sot" class="lh-view" role="tabpanel" aria-labelledby="tab-sot">
+        <div class="sot-toolbar">
+          <select id="sot-format" class="select select-sm" title="Editor format hint">
+            <option value="md">Markdown</option>
+            <option value="csv">CSV</option>
+          </select>
+        </div>
+        <textarea
+          id="sot-editor"
+          class="sot-editor"
+          spellcheck="false"
+          placeholder="Paste a markdown or CSV net table here…&#10;&#10;| Signal | MCU | SENSOR |&#10;|--------|-----|--------|&#10;| I2C DATA | GPIO8 | SDA |&#10;| °GND | GND | GND |"
+        ></textarea>
+        <details class="help-block">
+          <summary>SoT conventions</summary>
+          <ul>
+            <li><strong>Rows</strong> = nets/signals · <strong>Columns</strong> = components · <strong>Cells</strong> = port names</li>
+            <li><code>°NAME</code> = power rail / external net (hybrid floating stubs)</li>
+            <li><code>x</code> = unnamed passive pin · <code>(NO)</code> = optional labeled pin · empty = no connection</li>
+            <li><strong>Bridges (TB/jack):</strong> component connects <code>FOO</code> and <code>FOO'</code> (prime). Unprimed = on-board, primed = off-board</li>
+            <li>CSV uploads convert to Markdown for editing · format dropdown converts either way</li>
+            <li>Text after the table = footnotes</li>
+          </ul>
+        </details>
+      </div>
+
+      <!-- Geometry tweak panel view -->
+      <div id="view-gtp" class="lh-view hidden" role="tabpanel" aria-labelledby="tab-gtp">
+        <div id="adjust-panel" class="adjust-panel gtp-panel disabled">
+          <p class="gtp-hint muted" id="gtp-hint">Click a component on the canvas to edit position, walls, and pin order.</p>
+          <div class="adjust-row">
+            <strong id="adjust-name">—</strong>
+            <div class="nudge" title="Nudge component (also arrow keys when canvas focused)">
+              <button type="button" data-nudge="0,-1" class="btn btn-sm">↑</button>
+              <button type="button" data-nudge="-1,0" class="btn btn-sm">←</button>
+              <button type="button" data-nudge="1,0" class="btn btn-sm">→</button>
+              <button type="button" data-nudge="0,1" class="btn btn-sm">↓</button>
+            </div>
+            <label class="xy">X <input type="number" id="pos-x" class="num" step="1" /></label>
+            <label class="xy">Y <input type="number" id="pos-y" class="num" step="1" /></label>
+          </div>
+          <div class="adjust-row pins-row">
+            <span class="muted pins-label">Ports (wall + order · N/S L→R · E/W T→B)</span>
+            <div id="pin-list" class="pin-list"></div>
+          </div>
+        </div>
+        <div id="warn-banner" class="warn-banner hidden" role="status"></div>
+      </div>
+    </section>
+
+    <!-- Right: full-height ASCII canvas -->
+    <section class="pane pane-art" aria-label="ASCII art canvas">
+      <div class="pane-header">
+        <h2>Wiring diagram</h2>
+        <div class="pane-tools">
+          <span id="selection-label" class="status muted">Click a component to adjust</span>
+          <label class="chk"><input type="checkbox" id="chk-grid" /> Grid</label>
+          <button type="button" id="btn-copy" class="btn btn-ghost btn-sm">Copy</button>
+        </div>
+      </div>
+      <div class="art-wrap">
+        <pre id="art-canvas" class="art-canvas" tabindex="0" aria-label="ASCII wiring diagram"></pre>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <span>Electrical SoT is authoritative · layout YAML is geometric · local-only</span>
+    <span id="stats" class="muted"></span>
+  </footer>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

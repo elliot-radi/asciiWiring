@@ -1,0 +1,16 @@
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+node_modules/
+dist/
+.idea/
+.vscode/
+*.swp
+*~
+.python-version
+__pycache__/
+
+# Local scratch (bug sketches, experiments) — not part of the shipped app
+ephemera/
