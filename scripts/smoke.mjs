@@ -75,7 +75,7 @@ function runLayout02() {
 }
 
 let failed = 0;
-for (const f of ["table01.md", "table02.md", "table03c.md"]) {
+for (const f of ["table01.md", "table02.md", "table03c.md", "table04.md"]) {
   try {
     runTable(f);
     console.log(`OK ${f}`);

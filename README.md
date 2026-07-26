@@ -12,6 +12,8 @@ SoT (electrical)  →  Layout YAML (geometric)  →  ASCII art
 
 **Live / clone:** [github.com/elliot-radi/asciiWiring](https://github.com/elliot-radi/asciiWiring)
 
+**How to use the app:** [docs/user_guide.md](docs/user_guide.md) — plain-English workflow, SoT conventions, bridges, Geometry panel, downloads.
+
 ## Features
 
 - Browser GUI — **SoT | Geometry** left tabs, full-height ASCII canvas
@@ -74,12 +76,14 @@ See `examples/table03c.md`.
 
 ## GUI workflow
 
-1. Open an **example** or **upload** a SoT (session keeps it for the tab).
+1. Open an **example** or **upload** a SoT (session keeps it for the tab). Drag-and-drop onto the window also works.
 2. **Generate** / edit SoT — art updates; layout merges when possible.
-3. **Geometry** tab (or click a box): nudge XY, walls, pin order; live re-route.
+3. **Geometry** tab (or click a box): nudge XY, walls, pin order; live re-route. Ctrl/⌘-click for multi-select move.
 4. **Download** `{stem}_art.md`, `{stem}_sot.md`, `{stem}_layout.yaml`, or bundle.
 
-Left pane: **SoT table** | **Geometry**. Right pane: ASCII canvas only.
+Left pane: **SoT table** | **Geometry** (drag the splitter to resize). Right pane: ASCII canvas only.
+
+Full walkthrough: [docs/user_guide.md](docs/user_guide.md).
 
 ## Repository layout
 
@@ -99,7 +103,9 @@ asciiWiring/
 │   └── ui/session.js         # sessionStorage workbench
 ├── examples/
 ├── scripts/smoke.mjs
+├── issues/                   # bug/feature lab notebook
 └── docs/
+    ├── user_guide.md         # plain-English how-to
     ├── STATUS.md
     └── ROADMAP.md
 ```
@@ -109,9 +115,9 @@ asciiWiring/
 - SoT is electrical truth; layout YAML is packing truth; art is a view.
 - Pin order: **N/S = L→R**, **E/W = T→B**. Box size is derived.
 - `°` nets rail only when pins **face** each other; otherwise short stubs.
-- Auto-layout is best-effort — GTP is first-class.
+- Auto-layout is best-effort — GTP (Geometry tweak panel) is first-class. Download layout YAML, SoT, and art anytime.
 
-More detail: [`docs/STATUS.md`](docs/STATUS.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), [`AGENTS.md`](AGENTS.md).
+More detail: [`docs/user_guide.md`](docs/user_guide.md), [`docs/STATUS.md`](docs/STATUS.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), [`AGENTS.md`](AGENTS.md).
 
 ## GitHub Pages
 

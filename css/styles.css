@@ -168,6 +168,37 @@ body {
   align-items: center;
 }
 
+/* Drag-and-drop SoT upload (issue 007) */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: rgba(15, 20, 25, 0.72);
+  border: 3px dashed var(--accent);
+  box-sizing: border-box;
+}
+
+.drop-overlay.hidden {
+  display: none !important;
+}
+
+.drop-overlay-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 1.25rem 1.75rem;
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  border: 1px solid rgba(61, 156, 240, 0.45);
+  color: var(--text);
+  font-size: 1.05rem;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
 .select {
   appearance: none;
   border: 1px solid var(--border);
@@ -248,14 +279,26 @@ body {
   display: none !important;
 }
 
-/* Workspace */
+/* Workspace — left | splitter | art; --left-pct set by JS (default ~40%) */
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(300px, 0.95fr) minmax(420px, 1.45fr);
+  grid-template-columns:
+    minmax(220px, calc(var(--left-pct, 40) * 1%))
+    6px
+    minmax(280px, 1fr);
   gap: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.workspace.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.workspace.is-resizing * {
+  cursor: col-resize !important;
 }
 
 .pane {
@@ -264,11 +307,54 @@ body {
   min-height: 0;
   min-width: 0;
   background: var(--bg-pane);
-  border-right: 1px solid var(--border);
 }
 
 .pane-left {
   background: var(--bg-pane);
+  border-right: none;
+}
+
+.pane-splitter {
+  position: relative;
+  z-index: 2;
+  width: 6px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  background: var(--bg-elevated);
+  cursor: col-resize;
+  flex-shrink: 0;
+  touch-action: none;
+}
+
+.pane-splitter::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  border-radius: 1px;
+  background: var(--text-muted);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.pane-splitter:hover,
+.pane-splitter:focus-visible,
+.workspace.is-resizing .pane-splitter {
+  background: rgba(61, 156, 240, 0.2);
+  outline: none;
+}
+
+.pane-splitter:hover::after,
+.pane-splitter:focus-visible::after,
+.workspace.is-resizing .pane-splitter::after {
+  background: var(--accent);
+  opacity: 0.9;
 }
 
 .pane-art {
@@ -514,6 +600,22 @@ body {
   pointer-events: none;
 }
 
+/* Multi-select: position nudge OK; pin wall/order suppressed */
+.adjust-panel.is-multi .pins-row .pin-list,
+.adjust-panel.is-multi .pins-row .pins-label {
+  display: none;
+}
+
+.adjust-panel.is-multi .pins-multi-msg {
+  display: block;
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+}
+
+.pins-multi-msg.hidden {
+  display: none !important;
+}
+
 .gtp-hint {
   margin: 0;
   font-size: 0.8rem;
@@ -654,11 +756,32 @@ body {
   background: #0c1016;
 }
 
-/* Responsive */
+.app-footer a {
+  color: #9ecbff;
+  text-decoration: none;
+}
+
+.app-footer a:hover {
+  text-decoration: underline;
+  color: var(--accent);
+}
+
+/* Header About / Guide use .btn; keep link styling consistent when focused */
+a.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Responsive — stack panes; hide horizontal splitter */
 @media (max-width: 960px) {
   .workspace {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(240px, 42vh) 1fr;
+  }
+
+  .pane-splitter {
+    display: none;
   }
 
   .pane {

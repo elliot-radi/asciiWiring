@@ -259,28 +259,59 @@ function assignModuleSides(netlist, modules) {
     }
   }
 
-  // Floating single-ended (no module peer): park on outer wall away from bus face
+  // Floating single-ended (no module peer): park out of the routing corridor.
+  // Prefer a shared outer wall (usually E) so °3.3V / °GND / °5V sit together
+  // at the upper corner rather than straddling N+S into vertical trunks.
   for (const comp of modules) {
     const busFace = dominantBusFace(comp);
-    for (const p of comp.ports) {
-      if (!p.floatingNet) continue;
+    /** @type {Edge} */
+    let floatWall = "E";
+    if (busFace === "E") floatWall = "W";
+    else if (busFace === "W") floatWall = "E";
+    else if (busFace === "S") floatWall = "E";
+    else floatWall = "E"; // bus on N → floats still on E (out of top corridor)
+
+    const floatPorts = comp.ports.filter((p) => {
+      if (!p.floatingNet) return false;
       const net = netlist.nets.find((n) => n.name === p.net);
       const modPeers = (net?.pins || []).filter((pn) => {
         if (pn.component === comp.name) return false;
         const o = byName[pn.component];
         return o && !o.passive;
       });
-      if (modPeers.length >= 1) continue;
-      if (/gnd|vss/i.test(p.net)) comp.portEdges[p.id] = "S";
-      else if (isPower(p.net)) comp.portEdges[p.id] = busFace === "N" ? "S" : "N";
-      else {
-        // external: outer E if bus is W, else E; or N
-        if (busFace === "W") comp.portEdges[p.id] = "E";
-        else if (busFace === "E") comp.portEdges[p.id] = "E";
-        else comp.portEdges[p.id] = "N";
-      }
+      return modPeers.length < 1;
+    });
+    if (!floatPorts.length) continue;
+
+    // Order on the float wall: power first (top on E/W), then others, GND last
+    const ordered = [...floatPorts].sort((a, b) => {
+      const ra = floatRank(a.net);
+      const rb = floatRank(b.net);
+      if (ra !== rb) return ra - rb;
+      return a.id.localeCompare(b.id);
+    });
+    for (const p of ordered) {
+      comp.portEdges[p.id] = floatWall;
+    }
+    // Pack at the upper end of E/W (T→B order starts at 0)
+    const existing = comp.ports.filter(
+      (p) => comp.portEdges[p.id] === floatWall && !ordered.includes(p)
+    );
+    let i = 0;
+    for (const p of existing) {
+      comp.portOrder[p.id] = i++;
+    }
+    for (const p of ordered) {
+      comp.portOrder[p.id] = i++;
     }
   }
+}
+
+/** Lower = higher on E/W wall (T→B). Power up top, GND at bottom of the float bank. */
+function floatRank(netName) {
+  if (isPower(netName) && !/gnd|vss|ground/i.test(netName)) return 0;
+  if (/gnd|vss|ground/i.test(netName)) return 2;
+  return 1;
 }
 
 function dominantBusFace(comp) {
@@ -380,8 +411,9 @@ function recompact(comp, edge, reserved) {
  */
 function placePassives(netlist, passives, modules) {
   const gapY = 3;
-  const boardBridges = passives.filter((c) => c.passthrough);
-  const normal = passives.filter((c) => !c.passthrough);
+  // Bridge row: true FOO/FOO' passthroughs + TB-named parts (even single-pin GND' drops)
+  const boardBridges = passives.filter((c) => c.passthrough || isTbNamed(c));
+  const normal = passives.filter((c) => !c.passthrough && !isTbNamed(c));
   // Pull-ups / labeled parts first; primed-side loads last among normals
   const orderedNormal = [...normal].sort((a, b) => {
     const ap = isPrimedOnly(a) ? 2 : isPullupBridge(a) ? 0 : 1;
@@ -417,49 +449,65 @@ function placePassives(netlist, passives, modules) {
     const tx = trunk.x;
     if (isPullupBridge(c)) {
       c.x = tx + 4;
-      c.y = main.y + ms.h + 1;
+      // Clear module body + resolveOverlaps margin (2) so MCU is not shoved aside
+      c.y = main.y + ms.h + gapY;
     } else {
       c.x = Math.max(1, tx - Math.floor(sz.w / 2));
       c.y = main.y + ms.h + gapY + 3;
     }
   }
 
-  // 2) Board-edge bridges (NET/NET'): bottom row, N/S through, on unprimed trunk
-  const bottomY = layoutBottom(netlist.components.filter((c) => !c.passthrough && !isPrimedOnly(c)));
+  // 2) Board-edge bridges (NET/NET'): one bottom row, N/S through.
+  // L→R order = SoT column order (TB1 before TB2), not trunk-pin X — trunk X
+  // often puts GND bridges left of signal bridges and reverses column order.
+  const bottomY = layoutBottom(
+    netlist.components.filter(
+      (c) => !c.passthrough && !isTbNamed(c) && !isPrimedOnly(c)
+    )
+  );
   let bridgeY = bottomY + gapY + 2;
+  const gapBridgeX = 3;
+  /** @type {Component[]} */
+  const orderedBridges = [...boardBridges].sort((a, b) => {
+    const ia = netlist.components.indexOf(a);
+    const ib = netlist.components.indexOf(b);
+    return ia - ib;
+  });
+  // Preferred group center from unprimed trunks (soft); packing itself is L→R by column.
+  let trunkSum = 0;
+  let trunkN = 0;
+  for (const c of orderedBridges) {
+    const trunk = findUnprimedTrunk(c, netlist);
+    if (trunk) {
+      trunkSum += trunk.x;
+      trunkN++;
+    }
+  }
+  const totalW = orderedBridges.reduce((s, c) => s + measureBox(c).w, 0);
+  const gapsW = Math.max(0, orderedBridges.length - 1) * gapBridgeX;
+  const groupW = totalW + gapsW;
+  const centerX = trunkN ? trunkSum / trunkN : 10;
+  let cursorX = Math.max(1, Math.round(centerX - groupW / 2));
   /** @type {Component[]} */
   const placedBridges = [];
-  for (const c of boardBridges) {
-    const trunk = findUnprimedTrunk(c, netlist);
+  for (const c of orderedBridges) {
     const sz = measureBox(c);
-    const tx = trunk?.x ?? 4;
-    c.x = Math.max(1, tx - Math.floor(sz.w / 2));
+    c.x = cursorX;
     c.y = bridgeY;
-    // avoid overlap with other bridges on same row
-    for (const o of placedBridges) {
-      const ob = boundingBox(o);
-      const cb = boundingBox(c);
-      if (!(cb.x2 + 1 < ob.x || ob.x2 + 1 < cb.x)) {
-        if (Math.abs(c.x - (ob.x2 + 3)) < Math.abs(c.x - (ob.x - cb.w - 2))) {
-          c.x = ob.x2 + 3;
-        } else {
-          c.x = Math.max(1, ob.x - cb.w - 2);
-        }
-      }
-    }
+    cursorX += sz.w + gapBridgeX;
     placedBridges.push(c);
   }
 
   // 3) Primed-only loads (e.g. N1 on TPO'+GND') below the bridge row
   const loadY =
-    (boardBridges.length
-      ? Math.max(...boardBridges.map((c) => c.y + measureBox(c).h))
+    (placedBridges.length
+      ? Math.max(...placedBridges.map((c) => c.y + measureBox(c).h))
       : bridgeY) +
     gapY +
     1;
   for (const c of orderedNormal.filter((c) => isPrimedOnly(c))) {
     const peer =
-      boardBridges.find((b) => sharesNet(c, b)) || findAnyPeer(c, netlist);
+      placedBridges.find((b) => sharesNet(c, b)) || findAnyPeer(c, netlist);
     const sz = measureBox(c);
     if (peer) {
       c.x = peer.x + Math.floor(measureBox(peer).w / 2) - Math.floor(sz.w / 2);
@@ -482,6 +530,11 @@ function layoutBottom(comps) {
 /** Component ports are only on primed nets (off-board side). */
 function isPrimedOnly(c) {
   return c.ports.length > 0 && c.ports.every((p) => pairKey(p.net).primed);
+}
+
+/** Terminal-block style names even when SoT only shows one side of the pair. */
+function isTbNamed(c) {
+  return /^(TB|J|JP|CN)\s*\d+/i.test(String(c.name || "").trim());
 }
 
 function sharesNet(a, b) {
@@ -596,7 +649,7 @@ function findTrunk(c, netlist) {
 function assignPassiveSides(netlist, passives) {
   for (const c of passives) {
     // NET/NET' board bridges: unprimed on N (from above), primed on S (to load/bottom)
-    if (c.passthrough) {
+    if (c.passthrough || isTbNamed(c)) {
       const pair = bridgePortPair(c);
       if (pair) {
         c.portEdges[pair.unprimed.id] = "N";
@@ -604,6 +657,11 @@ function assignPassiveSides(netlist, passives) {
       } else if (c.ports.length >= 2) {
         c.portEdges[c.ports[0].id] = "N";
         c.portEdges[c.ports[1].id] = "S";
+      } else {
+        // Single-ended TB column (e.g. only GND'): primed faces off-board (S)
+        for (const p of c.ports) {
+          c.portEdges[p.id] = pairKey(p.net).primed ? "S" : "N";
+        }
       }
     } else if (c.ports.length === 2) {
       const [a, b] = c.ports;
@@ -716,15 +774,38 @@ export function resolveOverlaps(netlist) {
     let moved = false;
     for (let i = 0; i < comps.length; i++) {
       for (let j = i + 1; j < comps.length; j++) {
-        const a = boundingBox(comps[i]);
-        const b = boundingBox(comps[j]);
-        if (boxesOverlap(a, b, margin)) {
-          const pushR = a.x2 + 1 + margin - b.x + 1;
-          const pushD = a.y2 + 1 + margin - b.y + 1;
-          if (pushR <= pushD + 2) comps[j].x += Math.max(1, pushR);
-          else comps[j].y += Math.max(1, pushD);
-          moved = true;
+        const A = comps[i];
+        const B = comps[j];
+        const a = boundingBox(A);
+        const b = boundingBox(B);
+        if (!boxesOverlap(a, b, margin)) continue;
+
+        // Prefer moving passives; keep modules (MCU etc.) planted.
+        // If both same class, move the lower/righter one (usually j).
+        let mover = B;
+        let keeper = A;
+        let mb = b;
+        let kb = a;
+        if (A.passive && !B.passive) {
+          mover = A;
+          keeper = B;
+          mb = a;
+          kb = b;
+        } else if (A.passive === B.passive) {
+          // both modules or both passives: push the one further down-right
+          if (a.y > b.y || (a.y === b.y && a.x > b.x)) {
+            mover = A;
+            keeper = B;
+            mb = a;
+            kb = b;
+          }
         }
+
+        const pushR = kb.x2 + 1 + margin - mb.x + 1;
+        const pushD = kb.y2 + 1 + margin - mb.y + 1;
+        if (pushR <= pushD + 2) mover.x += Math.max(1, pushR);
+        else mover.y += Math.max(1, pushD);
+        moved = true;
       }
     }
     if (!moved) break;
@@ -735,8 +816,13 @@ export function resolveOverlaps(netlist) {
     minX = Math.min(minX, c.x);
     minY = Math.min(minY, c.y);
   }
-  const dx = minX < 1 ? 1 - minX : 0;
-  const dy = minY < 1 ? 1 - minY : 0;
+  // Leave headroom above boxes so N-wall pins can grow a stub + float label
+  // (pin at box.y, stub at y-1, label at y-2). Growing router grid height alone
+  // only pads the bottom and still clips N stubs at y=0.
+  const topMargin = 3;
+  const leftMargin = 1;
+  const dx = minX < leftMargin ? leftMargin - minX : 0;
+  const dy = minY < topMargin ? topMargin - minY : 0;
   if (dx || dy) for (const c of comps) {
     c.x += dx;
     c.y += dy;

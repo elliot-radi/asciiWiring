@@ -98,20 +98,13 @@ export function buildNetlist(sot) {
     if (net.pins.length) nets.push(net);
   }
 
-  // Recognize bridges: component has ports on both FOO and FOO'
+  // Recognize board-edge bridges (TB/jack): FOO ↔ FOO' on a *compact* part.
+  // Do NOT promote multi-pin modules (e.g. MCU with GPIO8 on TPO and GPIO9 on
+  // TPO') — those stay modules even though they touch a prime pair.
   for (const comp of compMap.values()) {
-    const netNames = [...new Set(comp.ports.map((p) => p.net))];
-    let bridge = false;
-    for (const n of netNames) {
-      if (findPrimePartner(n, netNames)) {
-        bridge = true;
-        break;
-      }
-    }
-    if (bridge) {
-      comp.passthrough = true;
-      comp.passive = true; // geometry: compact like passives
-    }
+    if (!isBridgeShaped(comp)) continue;
+    comp.passthrough = true;
+    comp.passive = true; // geometry: compact like passives
   }
 
   for (const comp of compMap.values()) {
@@ -141,6 +134,41 @@ function parsePortCell(cell) {
     return { label: t, anonymous: false };
   }
   return { label: t, anonymous: false };
+}
+
+/**
+ * True if this component should be treated as a board-edge bridge (TB/jack).
+ * Requires a FOO/FOO' pair and a compact shape — not a multi-pin module that
+ * merely happens to sit on both sides of a prime pair.
+ * @param {Component} comp
+ */
+function isBridgeShaped(comp) {
+  if (!comp.ports.length) return false;
+  const netNames = [...new Set(comp.ports.map((p) => p.net))];
+  let hasPair = false;
+  for (const n of netNames) {
+    if (findPrimePartner(n, netNames)) {
+      hasPair = true;
+      break;
+    }
+  }
+  if (!hasPair) return false;
+
+  // Classic 2-pin TB/jack spanning exactly one prime pair
+  if (comp.ports.length === 2) {
+    return isPrimePair(comp.ports[0].net, comp.ports[1].net);
+  }
+
+  // Compact: every port anonymous or (LABEL), and still passive-looking.
+  // Named module pins (GPIO8, SDA, …) disqualify.
+  const compactPorts = comp.ports.every(
+    (p) => p.anonymous || /^\([^)]+\)$/.test(p.label || "")
+  );
+  if (!compactPorts) return false;
+  if (!comp.passive) return false;
+
+  // Prefer small pin counts (single or dual TB). Larger named modules stay modules.
+  return comp.ports.length <= 4;
 }
 
 /**

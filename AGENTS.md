@@ -29,8 +29,9 @@ Stack: static **HTML / CSS / ES modules** — no build step, no backend. Serve w
 | `js/ui/session.js` | sessionStorage workbench (uploads + example forks) |
 | `examples/` | Shipped SoT + reference art + sample layout YAML |
 | `scripts/smoke.mjs` | Headless parse → layout → route check |
-| `docs/` | STATUS, ROADMAP, longer notes |
-| `ephemera/` | **Local scratch only** (gitignored) — bug art, experiments |
+| `docs/` | user_guide (end users), STATUS, ROADMAP |
+| `issues/` | Lab-notebook bug/feature trail (`open/`, `closed/`, `fixtures/`) — see below |
+| `ephemera/` | **Local scratch only** (gitignored) — fast browser dumps; not clone-durable |
 
 ## Conventions (do not break casually)
 
@@ -46,10 +47,12 @@ Stack: static **HTML / CSS / ES modules** — no build step, no backend. Serve w
 
 ### Bridges (TB / jack)
 
-Component has ports on both **`FOO` and `FOO'`** (trailing prime: `'` `’` `′` `` ` ``) → **board-edge bridge**.
+A **compact** component with ports on both **`FOO` and `FOO'`** (trailing prime: `'` `’` `′` `` ` ``) → **board-edge bridge**.
 
 - Unprimed = on-board side; primed = off-board side
-- Auto: **N/S** walls, packed toward **bottom**
+- Auto: **N/S** walls, one **bottom row**, **L→R = SoT column order** (not trunk-pin X)
+- Only compact shapes (typical 2-pin TB / small anonymous pins) — multi-pin modules that merely touch a prime pair stay modules (`isBridgeShaped` in `js/model/netlist.js`)
+- TB-named single-pin columns may join the bridge row
 - There is **no `xx` cell syntax** (removed)
 
 ### Layout YAML
@@ -63,24 +66,53 @@ Component has ports on both **`FOO` and `FOO'`** (trailing prime: `'` `’` `′
 
 - Orthogonal box-drawing; cross foreign nets with **`/`** only
 - `°` nets rail **only** when pins **face** (E↔W same row, or S↔N same col); else short stubs
+- Multi-pin signal nets: first pair paints a trunk; further pins **join** nearest painted `netAt` cell (stable branches under small Y nudges)
+- Autoplace leaves **top margin** (`minY ≥ 3`) so N-wall stubs/labels are not clipped
 - Do **not** mutate pin walls inside `routeAndRender` (GTP edits must stick)
+- Module single-ended `°` floats prefer a **shared outer wall** (often E), power→GND top→bottom
 
 ## How to run / verify
 
 ```bash
 ./serve.sh 8080          # or python3 -m http.server 8080
-node scripts/smoke.mjs   # must exit 0
+node scripts/smoke.mjs   # table01–04 + layout02; must exit 0
 ```
 
 Open `http://localhost:8080`. ES modules require HTTP (not `file://`).
 
 ## UI model
 
-- **Left pane tabs:** SoT table | Geometry (GTP)
+- **Left pane tabs:** SoT table | Geometry (GTP); **drag splitter** to resize vs art (saved in `localStorage`)
 - **Right pane:** full-height ASCII canvas
-- Click component → select + switch to GTP
+- Click component → select + switch to GTP; **Ctrl/⌘/Shift-click** multi-select; **Esc** / empty click clears
+- Multi-select: group X/Y nudge; pin wall/order only when exactly one component selected
+- **Upload** or **drag-and-drop** SoT (`.md`/`.csv`/`.txt`); picker folder memory is unreliable — prefer DnD
+- Header **About** (GitHub README) · **Guide** (`docs/user_guide.md`)
 - **Session** docs (uploads / edited examples) above **Examples** in the document dropdown
+- Examples: `table01`, `table02` (+ `layout02.yaml`), `table03c`, `table04`
 - Downloads named `{stem}_art.md`, `{stem}_sot.md`, `{stem}_layout.yaml`, `{stem}_bundle.md`
+
+## Issues notebook (`issues/`)
+
+Thin paper trail for the bug/feature cycle. Full rules: [`issues/README.md`](issues/README.md).
+
+| Path | Role |
+|------|------|
+| `issues/open/NNN-slug.md` | Active work |
+| `issues/closed/NNN-slug.md` | Done — keep for root-cause lore |
+| `issues/fixtures/` | **Committed** minimal repro art/SoT promoted from scratch |
+
+**Session habit**
+
+1. Skim `issues/open/` at start of layout/router/UI work.
+2. User posts numbered scribbles (`1. … 2. …`) → agent files/updates `NNN` issues (coherent Repro + Expected/Actual).
+3. On fix: move to `closed/`, fill **Fix** (root cause + files) and **Verify**; bump `docs/STATUS.md` if user-visible behavior changed.
+
+**ephemera vs fixtures**
+
+- `ephemera/` stays gitignored scratch — fine for capture, **fragile** as sole evidence.
+- When an issue depends on a dump: promote into the issue body (short ASCII), and/or `issues/fixtures/NNN-…`, and/or `examples/` if it becomes a normal demo/smoke case.
+- Prefer Refs to `issues/fixtures/…` or `examples/…`; mention `ephemera/…` only as `(local scratch)` optional hint.
 
 ## Coding norms
 
@@ -88,6 +120,7 @@ Open `http://localhost:8080`. ES modules require HTTP (not `file://`).
 - Keep dependencies at **zero** unless the user explicitly accepts new ones
 - After layout/router changes, run `node scripts/smoke.mjs`
 - Update `docs/STATUS.md` when behavior or public conventions change
+- Keep `issues/` in sync when closing or opening tracked work
 - Do not commit secrets (`.env`), `ephemera/`, or `node_modules/`
 
 ## Where to look first for bugs
@@ -95,12 +128,12 @@ Open `http://localhost:8080`. ES modules require HTTP (not `file://`).
 | Symptom | Start here |
 |---------|------------|
 | Parse / CSV / MD | `js/sot/parser.js`, `serializer.js` |
-| Bridge / prime nets | `js/model/nets.js`, `netlist.js` |
-| Placement / walls | `js/layout/autoplace.js` |
+| Bridge / prime nets | `js/model/nets.js`, `netlist.js` (`isBridgeShaped`) |
+| Placement / walls / TB row | `js/layout/autoplace.js` |
 | Box shape / labels | `js/layout/geometry.js` |
-| Wires / stubs / hops / elbows | `js/layout/router.js` |
+| Wires / stubs / hops / elbows / joins | `js/layout/router.js` |
 | YAML IR | `js/layout/layout.js` |
-| Session / export names | `js/ui/session.js`, `js/main.js` |
+| Session / export / DnD / multi-select / panes | `js/ui/session.js`, `js/main.js` |
 
 ## Product intent
 

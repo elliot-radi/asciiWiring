@@ -4,16 +4,24 @@ Living plan. Order is preference, not a promise. Check off items in PRs and refl
 
 ## Near term (polish usable 0.x)
 
-- [ ] **Bridge packer v2** — multi-TB boards closer to hand-edit (`art_table03c` / board-edge row alignment)
-- [ ] **Router stress** — fewer odd elbows after large GTP moves; optional “re-route only” without re-place
+- [x] **Bridge packer v2** — multi-TB L→R by SoT column order; compact FOO/FOO' only; table04 shipped
+- [x] **Router stress (partial)** — multi-pin nets join existing trunk; high-horizontal elbows; small Y nudges stable
+- [x] **Top canvas margin** — N-wall stubs/labels not clipped (`resolveOverlaps` minY)
+- [x] **° float bank on modules** — shared outer wall, power→GND order
+- [x] **Resizable panes** — drag splitter; `localStorage` width
+- [x] **Drag-and-drop SoT upload** — picker folder memory left as accepted browser gap
+- [x] **Multi-select GTP move** — Ctrl/⌘/Shift-click; group nudge; pins single-only
+- [x] **About + user guide** — header/footer links; `docs/user_guide.md`
+- [x] **issues/** lab notebook — open/closed/fixtures paper trail
+- [ ] **Router stress (more)** — fewer odd elbows after large GTP moves; optional “re-route only” without re-place
 - [ ] **Layout YAML upload** — pair with SoT; validate/merge with clear warnings (schema already exists)
 - [ ] **Visual regression** — optional smoke snapshots of art text for examples (diff-friendly)
-- [ ] **README gallery** — short rendered ASCII snippets for table01–03 in docs or README
+- [ ] **README gallery** — short rendered ASCII snippets for table01–04 in docs or README
 
 ## Medium term (workflow)
 
 - [ ] **Project bundle open** — single zip/md with SoT + layout + art round-trip
-- [ ] **Undo/redo** for GTP (component move / pin wall / order)
+- [ ] **Undo/redo** for GTP (component move / pin wall / order; multi-select aware)
 - [ ] **Keyboard map** help overlay; focus traps between canvas and GTP
 - [ ] **Print / copy-friendly** theme (light canvas option)
 - [ ] **GitHub Pages** deploy workflow (Actions) for `elliot-radi.github.io/asciiWiring`
@@ -42,4 +50,4 @@ Prefer **extending** SoT/layout conventions with docs over silent breaking chang
 - Layout YAML shape (`components.*.sides`)
 - Hop glyph `/` only
 
-If a convention must change, update README, `AGENTS.md`, and `STATUS.md` in the same PR.
+If a convention must change, update README, `AGENTS.md`, `STATUS.md`, and `docs/user_guide.md` (when user-facing) in the same PR. Close or open matching `issues/` notes when tracking work.

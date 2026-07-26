@@ -16,10 +16,31 @@
       </div>
     </div>
     <div class="header-actions">
-      <label class="btn btn-ghost file-btn" title="Chromium remembers last folder via File System Access API">
+      <a
+        class="btn btn-ghost"
+        id="link-about"
+        href="https://github.com/elliot-radi/asciiWiring#readme"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Project README on GitHub"
+      >About</a>
+      <a
+        class="btn btn-ghost"
+        id="link-guide"
+        href="docs/user_guide.md"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Plain-English user guide"
+      >Guide</a>
+      <button
+        type="button"
+        id="btn-upload"
+        class="btn btn-ghost file-btn"
+        title="Open a SoT table (.md / .csv). Or drag a file onto the window."
+      >
         Upload SoT
-        <input type="file" id="file-input" accept=".md,.csv,.txt,text/csv,text/markdown" hidden />
-      </label>
+      </button>
+      <input type="file" id="file-input" accept=".md,.csv,.txt,.markdown,text/csv,text/markdown" hidden />
       <span id="work-banner" class="work-banner hidden" title="Current SoT document"></span>
       <select id="example-select" class="select" title="Session documents and examples">
         <option value="">Documents…</option>
@@ -84,20 +105,23 @@
       <!-- Geometry tweak panel view -->
       <div id="view-gtp" class="lh-view hidden" role="tabpanel" aria-labelledby="tab-gtp">
         <div id="adjust-panel" class="adjust-panel gtp-panel disabled">
-          <p class="gtp-hint muted" id="gtp-hint">Click a component on the canvas to edit position, walls, and pin order.</p>
+          <p class="gtp-hint muted" id="gtp-hint">
+            Click a component to edit. Ctrl/⌘/Shift-click to multi-select · Esc clears · nudge moves all selected.
+          </p>
           <div class="adjust-row">
             <strong id="adjust-name">—</strong>
-            <div class="nudge" title="Nudge component (also arrow keys when canvas focused)">
+            <div class="nudge" title="Nudge selection (also arrow keys when canvas focused)">
               <button type="button" data-nudge="0,-1" class="btn btn-sm">↑</button>
               <button type="button" data-nudge="-1,0" class="btn btn-sm">←</button>
               <button type="button" data-nudge="1,0" class="btn btn-sm">→</button>
               <button type="button" data-nudge="0,1" class="btn btn-sm">↓</button>
             </div>
-            <label class="xy">X <input type="number" id="pos-x" class="num" step="1" /></label>
-            <label class="xy">Y <input type="number" id="pos-y" class="num" step="1" /></label>
+            <label class="xy">X <input type="number" id="pos-x" class="num" step="1" title="Primary X; multi-select applies the same delta to all" /></label>
+            <label class="xy">Y <input type="number" id="pos-y" class="num" step="1" title="Primary Y; multi-select applies the same delta to all" /></label>
           </div>
-          <div class="adjust-row pins-row">
+          <div class="adjust-row pins-row" id="pins-row">
             <span class="muted pins-label">Ports (wall + order · N/S L→R · E/W T→B)</span>
+            <p class="muted pins-multi-msg hidden" id="pins-multi-msg">Select a single component to edit walls and pin order.</p>
             <div id="pin-list" class="pin-list"></div>
           </div>
         </div>
@@ -105,12 +129,25 @@
       </div>
     </section>
 
+    <div
+      id="pane-splitter"
+      class="pane-splitter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize editor and diagram panes"
+      aria-valuemin="20"
+      aria-valuemax="75"
+      aria-valuenow="40"
+      tabindex="0"
+      title="Drag to resize panes · ←/→ keys"
+    ></div>
+
     <!-- Right: full-height ASCII canvas -->
     <section class="pane pane-art" aria-label="ASCII art canvas">
       <div class="pane-header">
         <h2>Wiring diagram</h2>
         <div class="pane-tools">
-          <span id="selection-label" class="status muted">Click a component to adjust</span>
+          <span id="selection-label" class="status muted">Click · Ctrl/⌘-click multi · Esc clear</span>
           <label class="chk"><input type="checkbox" id="chk-grid" /> Grid</label>
           <button type="button" id="btn-copy" class="btn btn-ghost btn-sm">Copy</button>
         </div>
@@ -122,9 +159,22 @@
   </main>
 
   <footer class="app-footer">
-    <span>Electrical SoT is authoritative · layout YAML is geometric · local-only</span>
+    <span class="footer-links">
+      Electrical SoT is authoritative · layout YAML is geometric · local-only
+      ·
+      <a href="https://github.com/elliot-radi/asciiWiring#readme" target="_blank" rel="noopener noreferrer">About / README</a>
+      ·
+      <a href="docs/user_guide.md" target="_blank" rel="noopener noreferrer">User guide</a>
+    </span>
     <span id="stats" class="muted"></span>
   </footer>
+
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <strong>Drop SoT table</strong>
+      <span class="muted">.md · .csv · .txt</span>
+    </div>
+  </div>
 
   <script type="module" src="js/main.js"></script>
 </body>

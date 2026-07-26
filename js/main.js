@@ -34,6 +34,7 @@ const EXAMPLES = [
   { path: "examples/table01.md", label: "table01 — ESP32 + OLED + button" },
   { path: "examples/table02.md", label: "table02 — ESP32 + ADS1115 + relay" },
   { path: "examples/table03c.md", label: "table03c — TB bridges (NET/NET')" },
+  { path: "examples/table04.md", label: "table04 — multi-TB + passives" },
 ];
 
 // ── State ──────────────────────────────────────────────────────────
@@ -45,8 +46,11 @@ let netlist = null;
 let layoutDoc = null;
 /** @type {import('./layout/router.js').RouteResult|null} */
 let routeResult = null;
-/** @type {string|null} */
-let selected = null;
+/**
+ * Selected component names (order = selection order; last is primary/anchor for X/Y).
+ * @type {string[]}
+ */
+let selectedNames = [];
 /** @type {string[]} */
 let warnings = [];
 
@@ -81,11 +85,32 @@ const el = {
   viewGtp: $("view-gtp"),
   gtpHint: $("gtp-hint"),
   workBanner: $("work-banner"),
+  workspace: document.querySelector(".workspace"),
+  paneSplitter: $("pane-splitter"),
+  btnUpload: $("btn-upload"),
+  dropOverlay: $("drop-overlay"),
+  pinsRow: $("pins-row"),
+  pinsMultiMsg: $("pins-multi-msg"),
 };
+
+/** Last SoT file handle for showOpenFilePicker({ startIn }) — Chromium folder memory */
+/** @type {FileSystemFileHandle|null} */
+let lastSotFileHandle = null;
+
+const SOT_HANDLE_DB = "asciiWiring";
+const SOT_HANDLE_STORE = "fs-handles";
+const SOT_HANDLE_KEY = "lastSotFile";
+const SOT_FILE_RE = /\.(md|markdown|csv|txt)$/i;
+
+const LEFT_PANE_KEY = "asciiWiring.leftPanePct";
+const LEFT_PANE_MIN = 20;
+const LEFT_PANE_MAX = 75;
+const LEFT_PANE_DEFAULT = 40;
 
 // ── Init ───────────────────────────────────────────────────────────
 async function init() {
   bindEvents();
+  initPaneSplitter();
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
   updateWorkBanner();
 
@@ -111,45 +136,20 @@ function bindEvents() {
     tab.addEventListener("click", () => setLeftPane(tab.getAttribute("data-lh")));
   });
 
+  // Pane splitter bound in initPaneSplitter()
+
   el.btnParse.addEventListener("click", () => regenerate({ auto: true }));
   el.btnAutolayout.addEventListener("click", () => {
     if (!netlist) return regenerate({ auto: true });
     layoutDoc = autoLayout(netlist, { keepPositions: false });
-    selected = null;
+    clearSelection();
     rerender();
     persistActiveDoc({ dirty: true });
     setStatus("Auto-layout applied", "ok");
   });
 
-  const uploadBtn = document.querySelector(".file-btn");
-  if (uploadBtn && typeof window.showOpenFilePicker === "function") {
-    uploadBtn.addEventListener("click", async (e) => {
-      if (e.target.closest("input")) return;
-      e.preventDefault();
-      e.stopPropagation();
-      try {
-        const [handle] = await window.showOpenFilePicker({
-          id: "asciiWiring-sot",
-          types: [
-            {
-              description: "SoT tables",
-              accept: {
-                "text/markdown": [".md", ".markdown"],
-                "text/csv": [".csv"],
-                "text/plain": [".txt"],
-              },
-            },
-          ],
-          excludeAcceptAllOption: false,
-          multiple: false,
-        });
-        const file = await handle.getFile();
-        await ingestSotFile(file);
-      } catch (err) {
-        if (err && err.name === "AbortError") return;
-        el.fileInput.click();
-      }
-    });
+  if (el.btnUpload) {
+    el.btnUpload.addEventListener("click", () => openSotUpload());
   }
 
   el.fileInput.addEventListener("change", async () => {
@@ -158,6 +158,9 @@ function bindEvents() {
     await ingestSotFile(file);
     el.fileInput.value = "";
   });
+
+  initDragAndDropUpload();
+  void restoreLastSotHandle();
 
   el.sotFormat.addEventListener("change", () => {
     convertEditorFormat(el.sotFormat.value);
@@ -215,15 +218,27 @@ function bindEvents() {
     const pos = charPosFromEvent(ev);
     if (!pos) return;
     const hit = hitTestComponent(netlist, pos.x, pos.y);
-    selected = hit ? hit.name : null;
-    if (hit) setLeftPane("gtp");
+    const multiKey = ev.ctrlKey || ev.metaKey || ev.shiftKey;
+    if (!hit) {
+      if (!multiKey) clearSelection();
+    } else if (multiKey) {
+      toggleSelected(hit.name);
+    } else {
+      selectedNames = [hit.name];
+    }
+    if (selectedNames.length) setLeftPane("gtp");
     rerender();
   });
 
   el.canvas.addEventListener("keydown", (ev) => {
-    if (!selected || !netlist) return;
-    const comp = getComponent(netlist, selected);
-    if (!comp) return;
+    if (ev.key === "Escape") {
+      if (!selectedNames.length) return;
+      ev.preventDefault();
+      clearSelection();
+      rerender();
+      return;
+    }
+    if (!selectedNames.length || !netlist) return;
     let dx = 0;
     let dy = 0;
     if (ev.key === "ArrowLeft") dx = -1;
@@ -232,54 +247,54 @@ function bindEvents() {
     else if (ev.key === "ArrowDown") dy = 1;
     else return;
     ev.preventDefault();
-    moveComponent(comp, comp.x + dx, comp.y + dy);
+    nudgeSelection(dx, dy);
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape") return;
+    if (ev.target instanceof HTMLElement) {
+      if (ev.target.closest("textarea, input, select")) return;
+    }
+    if (!selectedNames.length) return;
+    clearSelection();
+    rerender();
   });
 
   el.adjustPanel.querySelectorAll("[data-nudge]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (!selected || !netlist) return;
-      const comp = getComponent(netlist, selected);
-      if (!comp) return;
+      if (!selectedNames.length || !netlist) return;
       const [dx, dy] = btn.getAttribute("data-nudge").split(",").map(Number);
-      moveComponent(comp, comp.x + dx, comp.y + dy);
+      nudgeSelection(dx, dy);
     });
   });
 
   el.posX.addEventListener("change", () => {
-    if (!selected || !netlist) return;
-    const comp = getComponent(netlist, selected);
-    if (!comp) return;
-    moveComponent(comp, Number(el.posX.value) || 0, comp.y);
+    if (!selectedNames.length || !netlist) return;
+    movePrimaryTo(Number(el.posX.value) || 0, null);
   });
   el.posY.addEventListener("change", () => {
-    if (!selected || !netlist) return;
-    const comp = getComponent(netlist, selected);
-    if (!comp) return;
-    moveComponent(comp, comp.x, Number(el.posY.value) || 0);
+    if (!selectedNames.length || !netlist) return;
+    movePrimaryTo(null, Number(el.posY.value) || 0);
   });
 
   el.posX.addEventListener("keydown", (ev) => {
-    if (!selected || !netlist) return;
-    const comp = getComponent(netlist, selected);
-    if (!comp) return;
+    if (!selectedNames.length || !netlist) return;
     if (ev.key === "ArrowLeft") {
       ev.preventDefault();
-      moveComponent(comp, comp.x - 1, comp.y);
+      nudgeSelection(-1, 0);
     } else if (ev.key === "ArrowRight") {
       ev.preventDefault();
-      moveComponent(comp, comp.x + 1, comp.y);
+      nudgeSelection(1, 0);
     }
   });
   el.posY.addEventListener("keydown", (ev) => {
-    if (!selected || !netlist) return;
-    const comp = getComponent(netlist, selected);
-    if (!comp) return;
+    if (!selectedNames.length || !netlist) return;
     if (ev.key === "ArrowUp") {
       ev.preventDefault();
-      moveComponent(comp, comp.x, comp.y - 1);
+      nudgeSelection(0, -1);
     } else if (ev.key === "ArrowDown") {
       ev.preventDefault();
-      moveComponent(comp, comp.x, comp.y + 1);
+      nudgeSelection(0, 1);
     }
   });
 }
@@ -341,7 +356,7 @@ async function openSessionDoc(id, opts = {}) {
       layoutDoc = null;
     }
   }
-  selected = null;
+  clearSelection();
   regenerate({ auto: !layoutDoc, merge: false });
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
   updateWorkBanner();
@@ -413,7 +428,7 @@ async function openExample(path, opts = {}) {
       return null;
     }
   })() : null;
-  selected = null;
+  clearSelection();
   regenerate({ auto: !layoutDoc, merge: false });
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
   updateWorkBanner();
@@ -438,8 +453,14 @@ function ensureScratchDoc(name) {
 /**
  * Load SoT file; CSV → Markdown for editing. Adds/replaces session entry.
  * @param {File} file
+ * @param {{ via?: string }} [opts]
  */
-async function ingestSotFile(file) {
+async function ingestSotFile(file, opts = {}) {
+  if (!file) return;
+  if (!isSotFileName(file.name) && !looksCsv(await peekText(file, 512))) {
+    setStatus(`Not a SoT table file: ${file.name}`, "warn");
+    return;
+  }
   persistActiveDoc();
   const textRaw = await file.text();
   const isCsv = /\.csv$/i.test(file.name) || looksCsv(textRaw);
@@ -450,6 +471,9 @@ async function ingestSotFile(file) {
       text = toMarkdown(parseSot(textRaw));
       format = "md";
       setStatus(`Loaded ${file.name} → editing as Markdown`, "ok");
+    } else {
+      const via = opts.via ? ` (${opts.via})` : "";
+      setStatus(`Loaded ${file.name}${via}`, "ok");
     }
   } catch {
     /* keep raw */
@@ -480,10 +504,185 @@ async function ingestSotFile(file) {
   el.editor.value = text;
   el.sotFormat.value = format;
   layoutDoc = null;
-  selected = null;
+  clearSelection();
   regenerate({ auto: true });
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
   updateWorkBanner();
+}
+
+function isSotFileName(name) {
+  return SOT_FILE_RE.test(String(name || ""));
+}
+
+/** @param {File} file @param {number} n */
+async function peekText(file, n) {
+  try {
+    return await file.slice(0, n).text();
+  } catch {
+    return "";
+  }
+}
+
+/* ── Upload picker + folder memory + drag-and-drop (issue 007) ─── */
+
+async function openSotUpload() {
+  if (typeof window.showOpenFilePicker === "function") {
+    try {
+      await openSotFilePicker();
+      return;
+    } catch (err) {
+      if (err && /** @type {DOMException} */ (err).name === "AbortError") return;
+      // Fall through to plain input (permissions / unsupported options)
+    }
+  }
+  el.fileInput.click();
+}
+
+async function openSotFilePicker() {
+  const baseOpts = {
+    id: "asciiWiring-sot",
+    types: [
+      {
+        description: "SoT tables",
+        accept: {
+          "text/markdown": [".md", ".markdown"],
+          "text/csv": [".csv"],
+          "text/plain": [".txt"],
+        },
+      },
+    ],
+    excludeAcceptAllOption: false,
+    multiple: false,
+  };
+
+  // startIn: last file (or its folder) so Chromium reopens that directory.
+  // id alone is supposed to remember location; startIn + IDB handle is stronger.
+  let handle;
+  try {
+    const opts = { ...baseOpts };
+    if (lastSotFileHandle) opts.startIn = lastSotFileHandle;
+    [handle] = await window.showOpenFilePicker(opts);
+  } catch (err) {
+    if (err && /** @type {DOMException} */ (err).name === "AbortError") throw err;
+    // Stale handle / bad startIn — retry once without it
+    if (lastSotFileHandle) {
+      lastSotFileHandle = null;
+      [handle] = await window.showOpenFilePicker(baseOpts);
+    } else {
+      throw err;
+    }
+  }
+  lastSotFileHandle = handle;
+  void persistLastSotHandle(handle);
+  const file = await handle.getFile();
+  await ingestSotFile(file, { via: "upload" });
+}
+
+function openHandleDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("no idb"));
+      return;
+    }
+    const req = indexedDB.open(SOT_HANDLE_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(SOT_HANDLE_STORE)) {
+        db.createObjectStore(SOT_HANDLE_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("idb open failed"));
+  });
+}
+
+/** @param {FileSystemFileHandle} handle */
+async function persistLastSotHandle(handle) {
+  try {
+    const db = await openHandleDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(SOT_HANDLE_STORE, "readwrite");
+      tx.objectStore(SOT_HANDLE_STORE).put(handle, SOT_HANDLE_KEY);
+      tx.oncomplete = () => resolve(undefined);
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    /* private mode / unsupported handle store */
+  }
+}
+
+async function restoreLastSotHandle() {
+  try {
+    const db = await openHandleDb();
+    /** @type {FileSystemFileHandle|null} */
+    const handle = await new Promise((resolve, reject) => {
+      const tx = db.transaction(SOT_HANDLE_STORE, "readonly");
+      const req = tx.objectStore(SOT_HANDLE_STORE).get(SOT_HANDLE_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (handle) lastSotFileHandle = handle;
+  } catch {
+    /* ignore */
+  }
+}
+
+function initDragAndDropUpload() {
+  let dragDepth = 0;
+
+  const hasFiles = (ev) => {
+    const types = ev.dataTransfer && ev.dataTransfer.types;
+    if (!types) return false;
+    return [...types].includes("Files");
+  };
+
+  const showOverlay = (on) => {
+    if (!el.dropOverlay) return;
+    el.dropOverlay.classList.toggle("hidden", !on);
+    el.dropOverlay.setAttribute("aria-hidden", on ? "false" : "true");
+    document.body.classList.toggle("is-file-drag", on);
+  };
+
+  window.addEventListener("dragenter", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth++;
+    showOverlay(true);
+  });
+
+  window.addEventListener("dragleave", (ev) => {
+    if (!hasFiles(ev) && dragDepth === 0) return;
+    ev.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) showOverlay(false);
+  });
+
+  window.addEventListener("dragover", (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+  });
+
+  window.addEventListener("drop", async (ev) => {
+    if (!hasFiles(ev)) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    showOverlay(false);
+
+    const files = [...(ev.dataTransfer?.files || [])];
+    const sotFiles = files.filter((f) => isSotFileName(f.name));
+    const pick = sotFiles[0] || files[0];
+    if (!pick) {
+      setStatus("Drop a .md / .csv / .txt SoT file", "warn");
+      return;
+    }
+    if (sotFiles.length > 1) {
+      setStatus(`Dropped ${sotFiles.length} files — opening ${pick.name}`, "warn");
+    }
+    await ingestSotFile(pick, { via: "drop" });
+  });
 }
 
 function looksCsv(text) {
@@ -549,7 +748,7 @@ function regenerate(opts = {}) {
       layoutDoc = autoLayout(netlist, { keepPositions: false });
     }
 
-    if (selected && !getComponent(netlist, selected)) selected = null;
+    pruneSelection();
 
     rerender();
     const bridges = netlist.components.filter((c) => c.passthrough).length;
@@ -568,8 +767,9 @@ function regenerate(opts = {}) {
 
 function rerender() {
   if (!netlist) return;
+  pruneSelection();
   layoutDoc = layoutFromNetlist(netlist);
-  routeResult = routeAndRender(netlist, { selected });
+  routeResult = routeAndRender(netlist, { selected: selectedNames });
   el.canvas.innerHTML = routeResult.html;
   updateAdjustPanel();
   updateStats();
@@ -582,11 +782,53 @@ function rerender() {
   }
 }
 
-function moveComponent(comp, x, y) {
-  comp.x = Math.max(0, Math.round(x));
-  comp.y = Math.max(0, Math.round(y));
+function clearSelection() {
+  selectedNames = [];
+}
+
+/** @param {string} name */
+function toggleSelected(name) {
+  const i = selectedNames.indexOf(name);
+  if (i >= 0) selectedNames.splice(i, 1);
+  else selectedNames.push(name);
+}
+
+function pruneSelection() {
+  if (!netlist || !selectedNames.length) return;
+  selectedNames = selectedNames.filter((n) => getComponent(netlist, n));
+}
+
+/** Last clicked / primary anchor for X·Y fields */
+function primaryComponent() {
+  if (!netlist || !selectedNames.length) return null;
+  return getComponent(netlist, selectedNames[selectedNames.length - 1]);
+}
+
+/** Move every selected component by the same delta. */
+function nudgeSelection(dx, dy) {
+  if (!netlist || !selectedNames.length) return;
+  for (const name of selectedNames) {
+    const c = getComponent(netlist, name);
+    if (!c) continue;
+    c.x = Math.max(0, Math.round(c.x + dx));
+    c.y = Math.max(0, Math.round(c.y + dy));
+  }
   rerender();
   persistActiveDoc({ dirty: true });
+}
+
+/**
+ * Set primary to (x,y); apply the same delta to the whole selection.
+ * Pass null for x or y to keep that axis.
+ * @param {number|null} x
+ * @param {number|null} y
+ */
+function movePrimaryTo(x, y) {
+  const primary = primaryComponent();
+  if (!primary) return;
+  const nx = x == null ? primary.x : Math.max(0, Math.round(x));
+  const ny = y == null ? primary.y : Math.max(0, Math.round(y));
+  nudgeSelection(nx - primary.x, ny - primary.y);
 }
 
 /** @param {'sot'|'gtp'} mode */
@@ -602,18 +844,42 @@ function setLeftPane(mode) {
 }
 
 function updateAdjustPanel() {
-  if (!selected || !netlist) {
+  const multiMsg = el.pinsMultiMsg;
+  if (multiMsg) multiMsg.classList.add("hidden");
+  el.adjustPanel.classList.remove("is-multi");
+
+  if (!selectedNames.length || !netlist) {
     el.adjustPanel.classList.add("disabled");
     el.adjustName.textContent = "—";
-    el.selectionLabel.textContent = "Click a component to adjust";
+    el.selectionLabel.textContent = "Click · Ctrl/⌘-click multi · Esc clear";
     el.pinList.innerHTML = "";
     if (el.gtpHint) el.gtpHint.classList.remove("hidden");
     return;
   }
-  const comp = getComponent(netlist, selected);
-  if (!comp) return;
+
   el.adjustPanel.classList.remove("disabled");
   if (el.gtpHint) el.gtpHint.classList.add("hidden");
+
+  const primary = primaryComponent();
+  if (!primary) {
+    clearSelection();
+    el.adjustPanel.classList.add("disabled");
+    return;
+  }
+
+  const multi = selectedNames.length > 1;
+  if (multi) {
+    el.adjustPanel.classList.add("is-multi");
+    if (multiMsg) multiMsg.classList.remove("hidden");
+    el.adjustName.textContent = `${selectedNames.length} selected`;
+    el.selectionLabel.textContent = `Selected: ${selectedNames.join(", ")}`;
+    el.posX.value = String(primary.x);
+    el.posY.value = String(primary.y);
+    el.pinList.innerHTML = "";
+    return;
+  }
+
+  const comp = primary;
   const kind = comp.passthrough
     ? " (bridge NET/NET')"
     : comp.passive
@@ -870,6 +1136,125 @@ function sampleFallback() {
 
 NOTES: ° = floating rail
 `;
+}
+
+/* ── Resizable panes (issue 005) ───────────────────────────────── */
+
+function clampLeftPct(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return LEFT_PANE_DEFAULT;
+  return Math.min(LEFT_PANE_MAX, Math.max(LEFT_PANE_MIN, Math.round(x * 10) / 10));
+}
+
+function loadLeftPanePct() {
+  try {
+    const raw = localStorage.getItem(LEFT_PANE_KEY);
+    if (raw == null || raw === "") return LEFT_PANE_DEFAULT;
+    return clampLeftPct(parseFloat(raw));
+  } catch {
+    return LEFT_PANE_DEFAULT;
+  }
+}
+
+function saveLeftPanePct(pct) {
+  try {
+    localStorage.setItem(LEFT_PANE_KEY, String(clampLeftPct(pct)));
+  } catch {
+    /* private mode / quota */
+  }
+}
+
+/** @param {number} pct left pane width as % of workspace */
+function applyLeftPanePct(pct) {
+  const p = clampLeftPct(pct);
+  if (el.workspace) el.workspace.style.setProperty("--left-pct", String(p));
+  if (el.paneSplitter) el.paneSplitter.setAttribute("aria-valuenow", String(Math.round(p)));
+  return p;
+}
+
+function initPaneSplitter() {
+  const split = el.paneSplitter;
+  const workspace = el.workspace;
+  if (!split || !workspace) return;
+
+  applyLeftPanePct(loadLeftPanePct());
+
+  /** @type {{ startX: number, startPct: number } | null} */
+  let drag = null;
+
+  const onMove = (clientX) => {
+    if (!drag) return;
+    const rect = workspace.getBoundingClientRect();
+    if (rect.width < 80) return;
+    // Delta in % of workspace; dragging right widens left pane
+    const deltaPct = ((clientX - drag.startX) / rect.width) * 100;
+    applyLeftPanePct(drag.startPct + deltaPct);
+  };
+
+  const endDrag = () => {
+    if (!drag) return;
+    drag = null;
+    workspace.classList.remove("is-resizing");
+    document.body.style.removeProperty("cursor");
+    const now = parseFloat(workspace.style.getPropertyValue("--left-pct")) || LEFT_PANE_DEFAULT;
+    saveLeftPanePct(now);
+  };
+
+  split.addEventListener("pointerdown", (ev) => {
+    if (window.matchMedia("(max-width: 960px)").matches) return;
+    ev.preventDefault();
+    const cur =
+      parseFloat(getComputedStyle(workspace).getPropertyValue("--left-pct")) ||
+      loadLeftPanePct();
+    drag = { startX: ev.clientX, startPct: cur };
+    workspace.classList.add("is-resizing");
+    document.body.style.cursor = "col-resize";
+    try {
+      split.setPointerCapture(ev.pointerId);
+    } catch {
+      /* ignore */
+    }
+  });
+
+  split.addEventListener("pointermove", (ev) => {
+    if (!drag) return;
+    onMove(ev.clientX);
+  });
+
+  split.addEventListener("pointerup", endDrag);
+  split.addEventListener("pointercancel", endDrag);
+  split.addEventListener("lostpointercapture", endDrag);
+
+  split.addEventListener("keydown", (ev) => {
+    if (window.matchMedia("(max-width: 960px)").matches) return;
+    let cur =
+      parseFloat(getComputedStyle(workspace).getPropertyValue("--left-pct")) ||
+      loadLeftPanePct();
+    const step = ev.shiftKey ? 5 : 2;
+    if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      cur = applyLeftPanePct(cur - step);
+      saveLeftPanePct(cur);
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      cur = applyLeftPanePct(cur + step);
+      saveLeftPanePct(cur);
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      cur = applyLeftPanePct(LEFT_PANE_MIN);
+      saveLeftPanePct(cur);
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      cur = applyLeftPanePct(LEFT_PANE_MAX);
+      saveLeftPanePct(cur);
+    }
+  });
+
+  // Double-click resets to default balance
+  split.addEventListener("dblclick", () => {
+    applyLeftPanePct(LEFT_PANE_DEFAULT);
+    saveLeftPanePct(LEFT_PANE_DEFAULT);
+  });
 }
 
 void toBundle;

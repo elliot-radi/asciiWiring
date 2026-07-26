@@ -22,11 +22,18 @@ import { measureBox, absolutePins, boundingBox, EDGE_DELTA } from "./geometry.js
 
 /**
  * @param {Netlist} netlist
- * @param {{ selected?: string|null }} [opts]
+ * @param {{ selected?: string|string[]|null }} [opts]
  * @returns {RouteResult}
  */
 export function routeAndRender(netlist, opts = {}) {
   // Do not mutate pin walls here — user GTP edits must stick across rerenders.
+  const selectedSet = new Set(
+    Array.isArray(opts.selected)
+      ? opts.selected
+      : opts.selected
+        ? [opts.selected]
+        : []
+  );
   const geoms = new Map(netlist.components.map((c) => [c.name, measureBox(c)]));
   /** @type {Map<string, any>} */
   const pinMap = new Map();
@@ -45,6 +52,8 @@ export function routeAndRender(netlist, opts = {}) {
     }
   }
 
+  // Canvas size from placed geometry. Top clearance for N stubs is ensured by
+  // autoplace resolveOverlaps (shifts components down), not by growing height.
   const width = maxX + 8;
   const height = maxY + 8;
 
@@ -91,9 +100,7 @@ export function routeAndRender(netlist, opts = {}) {
   for (const net of signalNets) {
     const anchors = resolveAnchors(net, pinMap, netlist);
     if (anchors.length < 2) continue;
-    for (const [a, b] of mstPairs(anchors, netlist)) {
-      routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, height, net.name);
-    }
+    routeSignalNet(grid, meta, netAt, blocked, pinKeys, pinOwner, anchors, width, height, net.name, netlist);
   }
 
   for (const net of floatNets) {
@@ -117,7 +124,7 @@ export function routeAndRender(netlist, opts = {}) {
 
   // Stamp components last
   for (const c of netlist.components) {
-    stampComponent(grid, meta, c, geoms.get(c.name), opts.selected === c.name);
+    stampComponent(grid, meta, c, geoms.get(c.name), selectedSet.has(c.name));
   }
   for (const c of netlist.components) {
     for (const p of absolutePins(c, geoms.get(c.name))) {
@@ -206,6 +213,7 @@ function facingPair(a, b) {
 /**
  * MST over anchors. Never connects the two ports of the same pass-through
  * component to each other (the body is the through-path).
+ * Seeds from the topmost pin so trunks grow downward (more stable under Y nudges).
  * @param {any[]} anchors
  * @param {Netlist} [netlist]
  */
@@ -221,10 +229,16 @@ function mstPairs(anchors, netlist) {
     return Boolean(comp?.passthrough);
   };
 
+  // Seed from topmost (then leftmost) — keeps vertical trunks stable when a
+  // lower pin is nudged (avoids re-pairing R1↔TB1 and dropping horizontals).
+  const seed = anchors.reduce((best, a) =>
+    a.y < best.y || (a.y === best.y && a.x < best.x) ? a : best
+  );
+
   /** @type {[any,any][]} */
   const pairs = [];
-  const left = new Set(anchors.slice(1));
-  const tree = [anchors[0]];
+  const left = new Set(anchors.filter((a) => a !== seed));
+  const tree = [seed];
   while (left.size) {
     let ba = null;
     let bb = null;
@@ -233,8 +247,10 @@ function mstPairs(anchors, netlist) {
       for (const b of left) {
         if (forbidden(a, b)) continue;
         const d = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-        if (d < bd) {
-          bd = d;
+        // Prefer attaching higher pins first (stable branch height)
+        const tie = d + a.y * 0.001 + b.y * 0.001;
+        if (tie < bd) {
+          bd = tie;
           ba = a;
           bb = b;
         }
@@ -262,6 +278,127 @@ function mstPairs(anchors, netlist) {
   return pairs;
 }
 
+/**
+ * Multi-pin signal nets: first pair is a full pin-to-pin route; each further
+ * pin *joins* the nearest already-painted cell of this net. That keeps
+ * horizontal branches at the joiner's row instead of re-dropping to a moved TB.
+ */
+function routeSignalNet(grid, meta, netAt, blocked, pinKeys, pinOwner, anchors, width, height, netName, netlist) {
+  const pairs = mstPairs(anchors, netlist);
+  if (!pairs.length) return;
+  let painted = false;
+  for (const [a, b] of pairs) {
+    if (!painted) {
+      routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, height, netName);
+      painted = true;
+      continue;
+    }
+    // Which endpoint is not yet on this net's wires?
+    const aOn = pinTouchesNet(a, netAt, netName, width, height);
+    const bOn = pinTouchesNet(b, netAt, netName, width, height);
+    if (aOn && !bOn) {
+      routeJoin(grid, meta, netAt, blocked, pinKeys, pinOwner, b, width, height, netName);
+    } else if (bOn && !aOn) {
+      routeJoin(grid, meta, netAt, blocked, pinKeys, pinOwner, a, width, height, netName);
+    } else if (!aOn && !bOn) {
+      routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, height, netName);
+    }
+    // both already on net — redundant MST edge, skip
+  }
+}
+
+function pinTouchesNet(pin, netAt, netName, width, height) {
+  // Pin cell or its outward escape already painted for this net
+  if (inB(pin.x, pin.y, width, height) && netAt[pin.y][pin.x] === netName) return true;
+  const d = EDGE_DELTA[pin.edge] || EDGE_DELTA.E;
+  const ex = pin.x + d.dx;
+  const ey = pin.y + d.dy;
+  if (inB(ex, ey, width, height) && netAt[ey][ex] === netName) return true;
+  // Neighbors (wire may sit one cell out after simplify)
+  for (const [dx, dy] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    const nx = pin.x + dx;
+    const ny = pin.y + dy;
+    if (inB(nx, ny, width, height) && netAt[ny][nx] === netName) return true;
+  }
+  return false;
+}
+
+/** Route a pin to the nearest already-painted cell of netName (Steiner join). */
+function routeJoin(grid, meta, netAt, blocked, pinKeys, pinOwner, pin, width, height, netName) {
+  const startChain = escape(pin, blocked, pinOwner, netName, width, height, 1);
+  const start = startChain[startChain.length - 1];
+  const target = nearestNetCell(start, netAt, blocked, pinOwner, netName, width, height);
+  if (!target) return;
+
+  let path = findPath(start, target, blocked, pinOwner, netAt, netName, width, height, {
+    preferHighHorizontal: true,
+  });
+  if (!path.length) return;
+  path = simplifyPath(path);
+
+  const chain = [{ x: pin.x, y: pin.y }, ...startChain];
+  for (const c of path) {
+    const last = chain[chain.length - 1];
+    if (last.x !== c.x || last.y !== c.y) chain.push(c);
+  }
+  paintPath(grid, meta, netAt, simplifyPath(chain), pinKeys, blocked, netName);
+}
+
+/**
+ * BFS to nearest *already painted* cell of netName (netAt only).
+ * Do not use pinOwner — every pin of this net is pre-tagged there, so a join
+ * would otherwise snap to its own pin and paint nothing.
+ * Prefer higher (min y) on equal distance so branches stay at the joiner's row.
+ */
+function nearestNetCell(from, netAt, blocked, pinOwner, netName, width, height) {
+  const q = [{ x: from.x, y: from.y, d: 0 }];
+  const seen = new Set([key(from.x, from.y)]);
+  /** @type {{x:number,y:number,d:number}|null} */
+  let best = null;
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  let qi = 0;
+  while (qi < q.length && qi < 20000) {
+    const cur = q[qi++];
+    if (cur.d > 0 && netAt[cur.y][cur.x] === netName) {
+      if (
+        !best ||
+        cur.d < best.d ||
+        (cur.d === best.d && cur.y < best.y) ||
+        (cur.d === best.d && cur.y === best.y && cur.x < best.x)
+      ) {
+        best = cur;
+      }
+      // Same distance ring may have a higher cell — keep scanning this d
+      if (best && cur.d > best.d) break;
+      continue;
+    }
+    if (best && cur.d > best.d) break;
+    for (const [dx, dy] of dirs) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      const nk = key(nx, ny);
+      if (seen.has(nk) || !inB(nx, ny, width, height)) continue;
+      const po = pinOwner.get(nk);
+      if (po && po !== netName) continue;
+      // May step onto painted same-net cells or free space; not foreign blocks
+      if (blocked[ny][nx] && po !== netName && netAt[ny][nx] !== netName) continue;
+      seen.add(nk);
+      q.push({ x: nx, y: ny, d: cur.d + 1 });
+    }
+  }
+  return best ? { x: best.x, y: best.y } : null;
+}
+
 /* ── routing core ─────────────────────────────────────────────── */
 
 function routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, height, netName) {
@@ -271,7 +408,9 @@ function routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, h
   const start = startChain[startChain.length - 1];
   const end = endChain[endChain.length - 1];
 
-  let path = findPath(start, end, blocked, pinOwner, netAt, netName, width, height);
+  let path = findPath(start, end, blocked, pinOwner, netAt, netName, width, height, {
+    preferHighHorizontal: true,
+  });
   if (!path.length) return;
   path = simplifyPath(path);
 
@@ -356,7 +495,7 @@ function simplifyPath(path) {
   return out;
 }
 
-function findPath(start, end, blocked, pinOwner, netAt, netName, width, height) {
+function findPath(start, end, blocked, pinOwner, netAt, netName, width, height, opts = {}) {
   if (start.x === end.x && start.y === end.y) return [start];
 
   const walkable = (x, y) => {
@@ -377,10 +516,32 @@ function findPath(start, end, blocked, pinOwner, netAt, netName, width, height) 
   const straight = tryOrtho(start, end, clearOnly);
   if (straight) return straight;
 
-  for (const hv of [true, false]) {
-    const mid = hv ? { x: end.x, y: start.y } : { x: start.x, y: end.y };
-    if (!clearOnly(mid.x, mid.y) && !(mid.x === end.x && mid.y === end.y) && !(mid.x === start.x && mid.y === start.y))
+  // Elbow candidates. Prefer horizontal at the higher row (smaller y) so a Y-nudge
+  // on a lower box does not pull an existing high branch downward.
+  /** @type {{x:number,y:number}[]} */
+  const mids = [];
+  const pushMid = (m) => {
+    if (mids.some((p) => p.x === m.x && p.y === m.y)) return;
+    mids.push(m);
+  };
+  if (opts.preferHighHorizontal) {
+    const hi = Math.min(start.y, end.y);
+    pushMid({ x: end.x, y: hi });
+    pushMid({ x: start.x, y: hi });
+  }
+  pushMid({ x: end.x, y: start.y }); // H then V from start
+  pushMid({ x: start.x, y: end.y }); // V then H from start
+  pushMid({ x: end.x, y: end.y });
+  pushMid({ x: start.x, y: start.y });
+
+  for (const mid of mids) {
+    if (
+      !clearOnly(mid.x, mid.y) &&
+      !(mid.x === end.x && mid.y === end.y) &&
+      !(mid.x === start.x && mid.y === start.y)
+    ) {
       continue;
+    }
     const p1 = tryOrtho(start, mid, clearOnly);
     const p2 = tryOrtho(mid, end, clearOnly);
     if (p1 && p2) return merge(p1, p2);
@@ -463,11 +624,12 @@ function astar(start, end, walkable, netAt, netName, width, height) {
       if (cur.px != null) {
         const pdx = cur.x - cur.px;
         const pdy = cur.y - cur.py;
-        if (pdx !== dx || pdy !== dy) cost += 0.45;
+        // Stronger turn penalty → fewer jogs when a slightly longer straight exists
+        if (pdx !== dx || pdy !== dy) cost += 0.85;
       }
       const owner = netAt[ny][nx];
       if (owner && owner !== netName) cost += 2.5; // hop
-      else if (owner === netName) cost -= 0.3;
+      else if (owner === netName) cost -= 1.2; // stick to existing trunk / branch
 
       const g = cur.g + cost;
       const prev = nodes.get(nk);
