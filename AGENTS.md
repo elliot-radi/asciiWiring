@@ -2,6 +2,18 @@
 
 This file orients **new sessions** (human or AI) working on **asciiWiring**.
 
+## Project posture (read this first)
+
+**0.x is feature-complete.** Issues **001–016** are closed; `issues/open/` should stay empty unless a real regression appears. Prefer:
+
+1. Docs clarity and convention accuracy  
+2. Bugfixes with a failing case (fixture or smoke)  
+3. Small UX fixes the user explicitly wants  
+
+Avoid reopening cosmetic packing (014 wontfix), sticky-in-YAML (016 Phase 3), or greenfield features from the roadmap “nice-to-have” list unless the maintainer asks. Match existing module boundaries; keep **zero** runtime dependencies.
+
+Version / status of record: [`docs/STATUS.md`](docs/STATUS.md). End-user how-to: [`docs/user_guide.md`](docs/user_guide.md).
+
 ## What this project is
 
 Browser app that turns an **electrical source-of-truth table** (SoT) into **aligned ASCII wiring art** for small electronics docs.
@@ -12,7 +24,7 @@ SoT (electrical)  →  Layout YAML (geometric IR)  →  ASCII art
 
 - **SoT** owns nets, components, ports, footnotes. No geometry.
 - **Layout YAML** owns `x/y`, wall (N/E/S/W), pin order on each wall.
-- **ASCII** is derived; user may tweak geometry in the GTP, then re-export.
+- **ASCII** is derived; user may tweak geometry in the GTP, then re-export. Routes are also derived, with **session-only** sticky/morph under small GTP moves (not stored in YAML).
 
 Stack: static **HTML / CSS / ES modules** — no build step, no backend. Serve with any static HTTP server (`./serve.sh` or `python3 -m http.server`).
 
@@ -67,7 +79,7 @@ A **compact** component with ports on both **`FOO` and `FOO'`** (trailing prime:
 - Orthogonal box-drawing; cross foreign nets with **`/`** only
 - `°` nets rail **only** when pins **face** (E↔W same row, or S↔N same col); else short stubs
 - Multi-pin signal nets: first pair paints a trunk; further pins **join** nearest painted `netAt` cell
-- **Sticky routes (016):** unmoved nets keep corridors; pin moves **morph** (re-join movers onto prior trunk). Session-only — `clearStickyRoutes` on auto-layout / new doc / layout upload. No waypoints in YAML yet
+- **Sticky routes (016):** unmoved nets keep corridors; pin moves **morph** (re-join movers onto prior trunk). Session-only — `clearStickyRoutes` on auto-layout / new doc / layout upload. No waypoints in YAML (Phase 3 not taken)
 - Autoplace leaves **top margin** (`minY ≥ 3`) so N-wall stubs/labels are not clipped
 - Do **not** mutate pin walls inside `routeAndRender` (GTP edits must stick)
 - Module single-ended `°` floats prefer a **shared outer wall** (often E), power→GND top→bottom
@@ -77,14 +89,14 @@ A **compact** component with ports on both **`FOO` and `FOO'`** (trailing prime:
 
 ```bash
 ./serve.sh 8080          # or python3 -m http.server 8080
-node scripts/smoke.mjs   # table01–04 + layout02; must exit 0
+node scripts/smoke.mjs   # table01–05 + layout02 + bundle resume + sticky; must exit 0
 ```
 
 Open `http://localhost:8080`. ES modules require HTTP (not `file://`).
 
 ## UI model
 
-- **Left pane tabs:** SoT table | Geometry (GTP); **drag splitter** to resize vs art (saved in `localStorage`)
+- **Left pane tabs:** SoT table | Geometry (GTP); **drag splitter** to resize vs art (saved in `localStorage`; left up to ~95%)
 - **Right pane:** full-height ASCII canvas
 - Click component → select + switch to GTP; **Ctrl/⌘/Shift-click** multi-select; **Esc** / empty click clears
 - Multi-select: group X/Y nudge; pin wall/order only when exactly one component selected
@@ -100,13 +112,13 @@ Thin paper trail for the bug/feature cycle. Full rules: [`issues/README.md`](iss
 
 | Path | Role |
 |------|------|
-| `issues/open/NNN-slug.md` | Active work |
-| `issues/closed/NNN-slug.md` | Done — keep for root-cause lore |
+| `issues/open/NNN-slug.md` | Active work (empty at 0.x close) |
+| `issues/closed/NNN-slug.md` | Done or wontfix — keep for root-cause lore |
 | `issues/fixtures/` | **Committed** minimal repro art/SoT promoted from scratch |
 
 **Session habit**
 
-1. Skim `issues/open/` at start of layout/router/UI work.
+1. Skim `issues/open/` at start of layout/router/UI work (expect empty).
 2. User posts numbered scribbles (`1. … 2. …`) → agent files/updates `NNN` issues (coherent Repro + Expected/Actual).
 3. On fix: move to `closed/`, fill **Fix** (root cause + files) and **Verify**; bump `docs/STATUS.md` if user-visible behavior changed.
 
@@ -139,4 +151,4 @@ Thin paper trail for the bug/feature cycle. Full rules: [`issues/README.md`](iss
 
 ## Product intent
 
-Usable today for small multi-module boards with manual GTP polish. Auto-layout is **best-effort**, not a bit-exact clone of hand-drawn `examples/art*.md`. Prefer improving conventions and deterministic IR over one-off hacks.
+Usable today for small multi-module boards with manual GTP polish. Auto-layout is **best-effort**, not a bit-exact clone of hand-drawn `examples/art*.md`. Prefer keeping conventions and the deterministic IR stable over one-off hacks or large refactors.

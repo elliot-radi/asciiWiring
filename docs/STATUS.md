@@ -1,16 +1,16 @@
 # Status
 
 **As of:** 2026-07-26  
-**Version:** pre-1.0 usable prototype  
+**Version:** 0.1.0 (feature-complete 0.x, maintenance)  
 **Repo:** https://github.com/elliot-radi/asciiWiring
 
 ## Summary
 
-asciiWiring is a **working** static web app: SoT table → layout YAML → ASCII wiring diagram, with interactive geometry edits and session-local document management. Suitable for real small-project documentation with **best-effort auto-layout** plus manual GTP cleanup.
+asciiWiring is a **finished 0.x** static web app: SoT table → layout YAML → ASCII wiring diagram, with interactive geometry edits and session-local document management. Suitable for real small-project documentation with **best-effort auto-layout** plus manual GTP cleanup.
 
-Recent hardening (issues 001–013, **015–016**): top-margin / bridge packing, stable multi-pin joins, float banking, resizable panes (~**95%** left), DnD/upload for **SoT + layout YAML + bundle**, multi-select move, About + guide, N/S pin-label packing, SoT no-wrap H-scroll, example **table03** rename, **route sticky + morph** (GTP bully-then-hold). Paper trail: [`issues/`](../issues/README.md). Local `ephemera/` remains scratch only.
+Built out in a short burst (~72h): parse/place/route core, then polish rounds **001–016** (top margin, bridge pack, float banks, resizable panes, DnD/upload, multi-select, About + guide, N/S label pack, SoT H-scroll, layout/bundle resume, sticky route morph). Paper trail: [`issues/`](../issues/README.md). Local `ephemera/` remains scratch only.
 
-**Open:** [**014** leggy packing](../issues/open/014-leggy-vertical-runs-defer.md) **back-burner** only. Route thrash **016 closed** (session sticky + morph; Phase 3 waypoints not taken). See [`ROADMAP`](ROADMAP.md).
+**Open issues:** none. **014** leggy vertical packing closed **wontfix** (cosmetic; multi-select nudge is enough). Development is in **maintenance mode** — prefer docs fixes and real regressions over new scope. See [`ROADMAP`](ROADMAP.md).
 
 ## What works
 
@@ -41,8 +41,9 @@ Recent hardening (issues 001–013, **015–016**): top-margin / bridge packing,
 ## Known limitations
 
 - Auto-layout is best-effort; multi-TB boards (table03/table04) pack MCU top + TB row L→R, but dense boards (table05-class) still need GTP polish.
-- Routes are **session-sticky + morph** under small GTP moves (bully-then-hold). Sticky is **not** written into layout YAML (016 Phase 3 deferred). Auto-layout / new doc clears it.
+- Routes are **session-sticky + morph** under small GTP moves (bully-then-hold). Sticky is **not** written into layout YAML (016 Phase 3 not taken). Auto-layout / new doc clears it.
 - Large placement jumps can still force awkward elbows; prefer small nudges once a corridor looks right.
+- Default vertical gaps can look “leggy” on stacked rows — accepted (014 wontfix); shorten with multi-select nudge when it matters.
 - Upload picker may not remember last folder (browser/OS limits). **Drag-and-drop** is the supported way to load from a standing folder window.
 - No automated visual golden-file diffs (smoke checks presence, layout resume, sticky morph — not full golden art).
 - `ephemera/` is local scratch and not part of the published tree.
@@ -61,7 +62,7 @@ js/layout/*
   router.js         wires, trunk-join, sticky corridors, stubs, hops, prune
 js/ui/session.js    sessionStorage workbench
 docs/user_guide.md  end-user how-to
-issues/             open/closed/fixtures lab notebook
+issues/             open/closed/fixtures lab notebook (open/ empty at 0.x close)
 ```
 
 ## Verification
