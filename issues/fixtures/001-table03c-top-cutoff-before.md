@@ -1,7 +1,7 @@
 # Fixture for issue 001 — top net cutoff (before)
 
 Source: local `ephemera/table03c_art_top-cutoff.md` (promoted).
-Default auto-layout of `examples/table03c.md` historically clipped the N-wall `3.3V` stub.
+Default auto-layout of `examples/table03.md` historically clipped the N-wall `3.3V` stub.
 
 ```
                         │

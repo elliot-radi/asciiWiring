@@ -20,24 +20,24 @@ Everything runs in your browser. Nothing is uploaded to a server.
 
 | Area | Role |
 |------|------|
-| **Upload SoT** | Open a `.md` / `.csv` / `.txt` table |
+| **Upload** | Open a SoT (`.md`/`.csv`), **layout YAML**, or a **project bundle**; multi-select SoT+YAML to resume geometry |
 | **Documents…** | Session copies of files you opened, plus built-in examples |
 | **Generate** | Re-parse the SoT and refresh layout/art (merges layout when it can) |
 | **Auto-layout** | Throw away manual geometry and pack again from scratch |
-| **Download ▾** | Art, SoT, layout YAML, or a bundle |
+| **Download ▾** | Art, SoT, layout YAML, or a bundle (bundle re-opens via Upload) |
 | **Left pane** | **SoT table** editor or **Geometry** tweak panel |
 | **Splitter** | Drag to widen the table or the diagram |
 | **Right pane** | Live ASCII wiring diagram |
 
-**Tip:** Drag a SoT file from your file manager onto the window — often easier than Upload.
+**Tip:** Drag files from your file manager onto the window — SoT, `*_layout.yaml`, or a downloaded bundle. Pairing SoT + YAML restores GTP work after a closed tab.
 
 ## Your first diagram
 
 1. Start the app (`./serve.sh 8080` → open the URL). Do not open `index.html` as a `file://` page; modules need HTTP.
 2. Pick an example from **Documents…** (e.g. `table01`) or paste a Markdown table into the SoT editor.
 3. Click **Generate** if art did not appear.
-4. Click a box on the diagram → left pane switches to **Geometry**. Nudge position or move pins between walls.
-5. **Download** ASCII art (`.md` or `.txt`) and, if you care about placement later, the layout YAML too.
+4. Click a box on the diagram → left pane switches to **Geometry**. Nudge position or move pins between walls. If a wire looks ugly, **nudge-bully** the related boxes — routes are sticky and tend to hold once they look right (see below).
+5. **Download** ASCII art (`.md` or `.txt`) and, if you care about placement later, the **layout YAML** or a **bundle**. Re-open those via **Upload** (or drop) to resume Geometry edits in a new tab.
 
 ## Writing a SoT table
 
@@ -96,7 +96,7 @@ If the **same component column** has pins on both `FOO` and `FOO'`, that column 
 
 Only **compact** parts become bridges (typical 2-pin TB). A big MCU that happens to touch both `TPO` and `TPO'` stays a normal module.
 
-See examples `table03c` (simple TB) and `table04` (many TBs).
+See examples `table03` (simple TB) and `table04` (many TBs).
 
 ## Geometry panel (GTP)
 
@@ -116,6 +116,26 @@ Click a box (or open the **Geometry** tab):
 
 Use this to shove a whole bottom row of TBs down and free space at the top.
 
+### Sticky routes — nudge-bully if a wire looks wrong
+
+Wires are **auto-routed**. There is no elbow/segment drag tool. Instead, routes are **sticky** under Geometry edits, so you can **nudge-bully** unsatisfactory wires into shape:
+
+1. **If a path looks bad**, move a box on that net a cell or two (often sideways on a resistor, TB, or module) until the wire takes a cleaner corridor.
+2. **Small further nudges keep what you won** — unmoved nets hold their paths; a moved pin re-attaches to the existing trunk (stretch) instead of thrashing the whole net.
+3. **Nudge back** toward a tidy packing if you want; the bullied corridor usually **stays**.
+
+In short: *steer with boxes, not with a route editor.* Once it looks right, sticky memory protects it for the rest of the tab session.
+
+**Clears sticky (routes from scratch again):** **Auto-layout**, **Generate** with a full re-pack, or opening/uploading a different document. Sticky corridors are **session-only** — they are **not** saved in layout YAML. **Box positions** still are: download layout or a bundle to resume geometry across tabs.
+
+### Resume layout after closing the tab
+
+Session storage dies with the tab. To keep polished geometry:
+
+1. **Download → Layout dossier (.yaml)** and/or **Bundle art + SoT + layout**
+2. Later: **Upload** the bundle alone, or multi-select **SoT + YAML**, or drop the YAML onto an already-open matching SoT
+3. Mismatched components/ports show as status warnings; missing parts are auto-placed
+
 ### Auto-layout vs your edits
 
 - Editing the SoT usually **merges** into the existing layout when component names still match.  
@@ -129,8 +149,8 @@ Names use the document stem (e.g. `table04` → `table04_art.md`):
 |----------|----------|
 | ASCII art `.txt` / `.md` | The diagram |
 | SoT `.md` / `.csv` | Your table |
-| Layout `.yaml` | Positions and pin walls (re-open later by keeping it with the project; upload UI for YAML is still limited) |
-| Bundle | Art + SoT + layout in one file |
+| Layout `.yaml` | Positions and pin walls — **Upload** or drop to resume GTP later |
+| Bundle | Art + SoT + layout in one file — **Upload** restores SoT + layout together |
 
 Session documents live in **sessionStorage** for this browser tab — close the tab and they may go away. Download anything you care about.
 
@@ -140,15 +160,16 @@ Session documents live in **sessionStorage** for this browser tab — close the 
 |---------|--------|
 | `table01` | MCU + OLED + button + pull-up |
 | `table02` | Bus + relay + sensor (+ optional `layout02.yaml`) |
-| `table03c` | Terminal-block bridges NET/NET' |
+| `table03` | Terminal-block bridges NET/NET' |
 | `table04` | Many TBs, pull-ups, off-board loads |
+| `table05` | Dense multi-bus + passives + many TBs (stress; GTP polish expected) |
 
 ## Tips and limits
 
 - Auto-layout is **best-effort**. Expect to polish non-trivial boards in Geometry.  
 - Crossing nets use a **`/`** hop character.  
 - Prefer **drag-and-drop** from a folder window if the Upload dialog forgets your last path (browser limitation).  
-- Drag the **pane splitter** when the SoT is very wide.  
+- Drag the **pane splitter** when the SoT is very wide (left pane up to ~95%; art stays a thin strip). Wide table rows do not wrap — use the editor’s **horizontal scrollbar**.  
 - For contributors and agents: [AGENTS.md](../AGENTS.md), [issues/](../issues/README.md).
 
 ## License

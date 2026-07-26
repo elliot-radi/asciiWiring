@@ -4,11 +4,11 @@
 - **Type:** bug
 - **Opened:** 2026-07-26
 - **Closed:** 2026-07-26
-- **Refs:** `examples/table03c.md`, `issues/fixtures/001-table03c-top-cutoff-before.md` (from local `ephemera/table03c_art_top-cutoff.md`)
+- **Refs:** `examples/table03.md`, `issues/fixtures/001-table03c-top-cutoff-before.md` (from local `ephemera/table03c_art_top-cutoff.md`)
 
 ## Repro
 
-1. Load **table03c** example (or fresh auto-layout of `examples/table03c.md`).
+1. Load **table03** example (or fresh auto-layout of `examples/table03.md`).
 2. Observe top of ASCII canvas around MCU N-wall / `°3.3V`.
 
 ## Expected
@@ -27,5 +27,5 @@ Stub/label clipped at the top edge of the canvas (art began on the box border).
 
 ## Verify
 
-- `node scripts/smoke.mjs` (table03c)
-- Manual: Auto-layout table03c → `3.3V` (or equivalent) visible above MCU
+- `node scripts/smoke.mjs` (table03)
+- Manual: Auto-layout table03 → `3.3V` (or equivalent) visible above MCU

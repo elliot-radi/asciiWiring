@@ -66,10 +66,12 @@ A **compact** component with ports on both **`FOO` and `FOO'`** (trailing prime:
 
 - Orthogonal box-drawing; cross foreign nets with **`/`** only
 - `°` nets rail **only** when pins **face** (E↔W same row, or S↔N same col); else short stubs
-- Multi-pin signal nets: first pair paints a trunk; further pins **join** nearest painted `netAt` cell (stable branches under small Y nudges)
+- Multi-pin signal nets: first pair paints a trunk; further pins **join** nearest painted `netAt` cell
+- **Sticky routes (016):** unmoved nets keep corridors; pin moves **morph** (re-join movers onto prior trunk). Session-only — `clearStickyRoutes` on auto-layout / new doc / layout upload. No waypoints in YAML yet
 - Autoplace leaves **top margin** (`minY ≥ 3`) so N-wall stubs/labels are not clipped
 - Do **not** mutate pin walls inside `routeAndRender` (GTP edits must stick)
 - Module single-ended `°` floats prefer a **shared outer wall** (often E), power→GND top→bottom
+- N/S cap labels packed L→R with ≥1 space between neighbors (`geometry.js`)
 
 ## How to run / verify
 
@@ -86,11 +88,11 @@ Open `http://localhost:8080`. ES modules require HTTP (not `file://`).
 - **Right pane:** full-height ASCII canvas
 - Click component → select + switch to GTP; **Ctrl/⌘/Shift-click** multi-select; **Esc** / empty click clears
 - Multi-select: group X/Y nudge; pin wall/order only when exactly one component selected
-- **Upload** or **drag-and-drop** SoT (`.md`/`.csv`/`.txt`); picker folder memory is unreliable — prefer DnD
+- **Upload** or **drag-and-drop** SoT (`.md`/`.csv`/`.txt`), layout (`.yaml`/`.yml`), or project **bundle**; multi-file SoT+YAML resumes GTP; picker folder memory is unreliable — prefer DnD
 - Header **About** (GitHub README) · **Guide** (`docs/user_guide.md`)
 - **Session** docs (uploads / edited examples) above **Examples** in the document dropdown
-- Examples: `table01`, `table02` (+ `layout02.yaml`), `table03c`, `table04`
-- Downloads named `{stem}_art.md`, `{stem}_sot.md`, `{stem}_layout.yaml`, `{stem}_bundle.md`
+- Examples: `table01`, `table02` (+ `layout02.yaml`), `table03`, `table04`, `table05` (dense stress)
+- Downloads named `{stem}_art.md`, `{stem}_sot.md`, `{stem}_layout.yaml`, `{stem}_bundle.md` (bundle/YAML re-upload supported)
 
 ## Issues notebook (`issues/`)
 
@@ -131,7 +133,7 @@ Thin paper trail for the bug/feature cycle. Full rules: [`issues/README.md`](iss
 | Bridge / prime nets | `js/model/nets.js`, `netlist.js` (`isBridgeShaped`) |
 | Placement / walls / TB row | `js/layout/autoplace.js` |
 | Box shape / labels | `js/layout/geometry.js` |
-| Wires / stubs / hops / elbows / joins | `js/layout/router.js` |
+| Wires / stubs / hops / elbows / joins / sticky | `js/layout/router.js` (`clearStickyRoutes` on auto-layout) |
 | YAML IR | `js/layout/layout.js` |
 | Session / export / DnD / multi-select / panes | `js/ui/session.js`, `js/main.js` |
 

@@ -86,6 +86,69 @@ export function toBundle(art, doc, style = "md") {
   ].join("\n");
 }
 
+/**
+ * Extract SoT + layout YAML from a project bundle (Download ▾ bundle format).
+ * @param {string} text
+ * @returns {{ sotText: string|null, layoutYaml: string|null, style: 'md'|'txt'|null }}
+ */
+export function parseProjectBundle(text) {
+  const norm = String(text || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+
+  // Markdown bundle: ## Source of truth / ## Layout
+  if (/^##\s+Source of truth\b/im.test(norm) || /^##\s+Layout\b/im.test(norm)) {
+    let sotText = null;
+    let layoutYaml = null;
+
+    const sotM = norm.match(
+      /##\s+Source of truth\s*\n+([\s\S]*?)(?=\n##\s+\S|\n*$)/i
+    );
+    if (sotM) sotText = sotM[1].trim() || null;
+
+    const lyFence = norm.match(
+      /##\s+Layout\s*\n+```(?:yaml|yml)?\s*\n([\s\S]*?)```/i
+    );
+    if (lyFence) {
+      layoutYaml = lyFence[1].replace(/\s+$/g, "") || null;
+    } else {
+      const lyPlain = norm.match(/##\s+Layout\s*\n+([\s\S]*?)$/i);
+      if (lyPlain) {
+        layoutYaml =
+          lyPlain[1]
+            .replace(/^```(?:yaml|yml)?\s*\n?/i, "")
+            .replace(/\n?```\s*$/i, "")
+            .replace(/\s+$/g, "") || null;
+      }
+    }
+
+    if (sotText || layoutYaml) {
+      return { sotText, layoutYaml, style: "md" };
+    }
+  }
+
+  // Plain-text bundle: SOURCE OF TRUTH / LAYOUT banners
+  if (/^SOURCE OF TRUTH\s*$/m.test(norm) || /^LAYOUT\s*$/m.test(norm)) {
+    let sotText = null;
+    let layoutYaml = null;
+
+    const sotM = norm.match(
+      /^SOURCE OF TRUTH\s*\n=+\s*\n+([\s\S]*?)(?=\nLAYOUT\s*$|\n*[A-Z][A-Z ]+\n=+\s*\n|\n*$)/m
+    );
+    if (sotM) sotText = sotM[1].trim() || null;
+
+    const lyM = norm.match(/^LAYOUT\s*\n=+\s*\n+([\s\S]*?)$/m);
+    if (lyM) layoutYaml = lyM[1].replace(/\s+$/g, "") || null;
+
+    if (sotText || layoutYaml) {
+      return { sotText, layoutYaml, style: "txt" };
+    }
+  }
+
+  return { sotText: null, layoutYaml: null, style: null };
+}
+
 function pad(s, n) {
   return s + " ".repeat(Math.max(0, n - s.length));
 }

@@ -4,7 +4,7 @@
  */
 
 import { parseSot } from "./sot/parser.js";
-import { toMarkdown, toCsv, toBundle } from "./sot/serializer.js";
+import { toMarkdown, toCsv, toBundle, parseProjectBundle } from "./sot/serializer.js";
 import { buildNetlist, getComponent } from "./model/netlist.js";
 import { validateSot } from "./model/validate.js";
 import {
@@ -19,8 +19,10 @@ import {
   mergeLayout,
   toYaml,
   parseYaml,
+  looksLikeLayoutYaml,
+  layoutApplyNotes,
 } from "./layout/layout.js";
-import { routeAndRender } from "./layout/router.js";
+import { routeAndRender, clearStickyRoutes } from "./layout/router.js";
 import {
   loadSession,
   saveSession,
@@ -33,8 +35,9 @@ import {
 const EXAMPLES = [
   { path: "examples/table01.md", label: "table01 — ESP32 + OLED + button" },
   { path: "examples/table02.md", label: "table02 — ESP32 + ADS1115 + relay" },
-  { path: "examples/table03c.md", label: "table03c — TB bridges (NET/NET')" },
+  { path: "examples/table03.md", label: "table03 — TB bridges (NET/NET')" },
   { path: "examples/table04.md", label: "table04 — multi-TB + passives" },
+  { path: "examples/table05.md", label: "table05 — dense multi-bus + TBs (stress)" },
 ];
 
 // ── State ──────────────────────────────────────────────────────────
@@ -101,10 +104,12 @@ const SOT_HANDLE_DB = "asciiWiring";
 const SOT_HANDLE_STORE = "fs-handles";
 const SOT_HANDLE_KEY = "lastSotFile";
 const SOT_FILE_RE = /\.(md|markdown|csv|txt)$/i;
+const LAYOUT_FILE_RE = /\.ya?ml$/i;
 
 const LEFT_PANE_KEY = "asciiWiring.leftPanePct";
 const LEFT_PANE_MIN = 20;
-const LEFT_PANE_MAX = 75;
+/** Allow near-full SoT edit width; art keeps a thin strip (issue 012). */
+const LEFT_PANE_MAX = 95;
 const LEFT_PANE_DEFAULT = 40;
 
 // ── Init ───────────────────────────────────────────────────────────
@@ -141,6 +146,7 @@ function bindEvents() {
   el.btnParse.addEventListener("click", () => regenerate({ auto: true }));
   el.btnAutolayout.addEventListener("click", () => {
     if (!netlist) return regenerate({ auto: true });
+    clearStickyRoutes();
     layoutDoc = autoLayout(netlist, { keepPositions: false });
     clearSelection();
     rerender();
@@ -149,14 +155,14 @@ function bindEvents() {
   });
 
   if (el.btnUpload) {
-    el.btnUpload.addEventListener("click", () => openSotUpload());
+    el.btnUpload.addEventListener("click", () => openProjectUpload());
   }
 
   el.fileInput.addEventListener("change", async () => {
-    const file = el.fileInput.files?.[0];
-    if (!file) return;
-    await ingestSotFile(file);
+    const files = [...(el.fileInput.files || [])];
     el.fileInput.value = "";
+    if (!files.length) return;
+    await ingestUploadFiles(files, { via: "upload" });
   });
 
   initDragAndDropUpload();
@@ -356,6 +362,7 @@ async function openSessionDoc(id, opts = {}) {
       layoutDoc = null;
     }
   }
+  clearStickyRoutes();
   clearSelection();
   regenerate({ auto: !layoutDoc, merge: false });
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
@@ -428,6 +435,7 @@ async function openExample(path, opts = {}) {
       return null;
     }
   })() : null;
+  clearStickyRoutes();
   clearSelection();
   regenerate({ auto: !layoutDoc, merge: false });
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
@@ -453,44 +461,68 @@ function ensureScratchDoc(name) {
 /**
  * Load SoT file; CSV → Markdown for editing. Adds/replaces session entry.
  * @param {File} file
- * @param {{ via?: string }} [opts]
+ * @param {{ via?: string, auto?: boolean, clearLayout?: boolean }} [opts]
  */
 async function ingestSotFile(file, opts = {}) {
   if (!file) return;
-  if (!isSotFileName(file.name) && !looksCsv(await peekText(file, 512))) {
-    setStatus(`Not a SoT table file: ${file.name}`, "warn");
+  const textRaw = await file.text();
+  const kind = classifyUpload(file.name, textRaw);
+  if (kind === "bundle") {
+    await ingestBundleText(textRaw, file.name, opts);
     return;
   }
+  if (kind === "layout") {
+    await ingestLayoutText(textRaw, file.name, opts);
+    return;
+  }
+  if (kind !== "sot" && !isSotFileName(file.name) && !looksCsv(textRaw)) {
+    setStatus(`Not a SoT / layout / bundle file: ${file.name}`, "warn");
+    return;
+  }
+  loadSotText(textRaw, file.name, {
+    via: opts.via,
+    auto: opts.auto !== false,
+    clearLayout: opts.clearLayout !== false,
+  });
+}
+
+/**
+ * @param {string} textRaw
+ * @param {string} fileName
+ * @param {{ via?: string, auto?: boolean, clearLayout?: boolean }} [opts]
+ */
+function loadSotText(textRaw, fileName, opts = {}) {
   persistActiveDoc();
-  const textRaw = await file.text();
-  const isCsv = /\.csv$/i.test(file.name) || looksCsv(textRaw);
+  const isCsv = /\.csv$/i.test(fileName) || looksCsv(textRaw);
   let text = textRaw;
   let format = isCsv ? "csv" : "md";
   try {
     if (isCsv) {
       text = toMarkdown(parseSot(textRaw));
       format = "md";
-      setStatus(`Loaded ${file.name} → editing as Markdown`, "ok");
+      setStatus(`Loaded ${fileName} → editing as Markdown`, "ok");
     } else {
       const via = opts.via ? ` (${opts.via})` : "";
-      setStatus(`Loaded ${file.name}${via}`, "ok");
+      setStatus(`Loaded ${fileName}${via}`, "ok");
     }
   } catch {
     /* keep raw */
   }
 
-  // Replace existing session doc with same name, or add new
-  let doc = session.docs.find((d) => d.name === file.name && d.source === "upload");
+  // Session name: prefer table stem for bundles named *_bundle.md
+  const sessionName = fileName.replace(/_bundle\.(md|txt)$/i, ".$1");
+
+  let doc = session.docs.find((d) => d.name === sessionName && d.source === "upload");
   if (doc) {
     doc.sotText = text;
     doc.sotFormat = /** @type {'md'|'csv'} */ (format);
-    doc.layoutYaml = null;
+    if (opts.clearLayout !== false) doc.layoutYaml = null;
     doc.dirty = false;
-    doc.displayName = file.name;
+    doc.displayName = sessionName;
   } else {
     doc = makeDoc({
-      name: file.name,
-      displayName: file.name,
+      name: sessionName,
+      displayName: sessionName,
       sotText: text,
       sotFormat: /** @type {'md'|'csv'} */ (format),
       source: "upload",
@@ -503,32 +535,216 @@ async function ingestSotFile(file, opts = {}) {
 
   el.editor.value = text;
   el.sotFormat.value = format;
-  layoutDoc = null;
+  if (opts.clearLayout !== false) layoutDoc = null;
+  clearStickyRoutes();
   clearSelection();
-  regenerate({ auto: true });
+  regenerate({ auto: opts.auto !== false });
   rebuildDocSelect(el.exampleSelect, session, EXAMPLES);
   updateWorkBanner();
+}
+
+/**
+ * Apply layout YAML onto the current netlist (resume GTP across sessions).
+ * @param {string} text
+ * @param {string} label
+ * @param {{ via?: string }} [opts]
+ */
+function ingestLayoutText(text, label, opts = {}) {
+  if (!looksLikeLayoutYaml(text)) {
+    setStatus(`Not a layout YAML dossier: ${label}`, "warn");
+    return false;
+  }
+  // Geometry replaced wholesale — do not keep corridors from the prior pack
+  clearStickyRoutes();
+  let layout;
+  try {
+    layout = parseYaml(text);
+  } catch (err) {
+    setStatus(err.message || `Failed to parse ${label}`, "err");
+    return false;
+  }
+  if (!Object.keys(layout.components || {}).length) {
+    setStatus(`Layout has no components: ${label}`, "warn");
+    return false;
+  }
+
+  // Ensure we have a live netlist from the editor
+  if (!netlist) {
+    try {
+      regenerate({ auto: true });
+    } catch {
+      /* status set in regenerate */
+    }
+  }
+  if (!netlist) {
+    setStatus("Load a SoT table first, then apply layout YAML", "warn");
+    return false;
+  }
+
+  const notes = layoutApplyNotes(netlist, layout);
+  const { layout: merged, needsPlace } = mergeLayout(netlist, layout);
+  applyLayoutDoc(netlist, merged);
+  if (needsPlace.length) {
+    layoutDoc = autoLayout(netlist, { keepPositions: true, only: needsPlace });
+  } else {
+    layoutDoc = layoutFromNetlist(netlist);
+  }
+
+  const doc = activeDoc();
+  if (doc) {
+    doc.layoutYaml = toYaml(layoutDoc, { title: `${docStem(doc)}_layout.yaml` });
+    doc.dirty = true;
+    saveSession(session);
+  }
+
+  clearSelection();
+  rerender();
+  const via = opts.via ? ` (${opts.via})` : "";
+  if (notes.length) {
+    setStatus(`Applied layout from ${label}${via} · ${notes.length} note(s)`, "warn");
+    showWarnings(notes);
+  } else {
+    setStatus(`Applied layout from ${label}${via}`, "ok");
+    showWarnings([]);
+  }
+  updateWorkBanner();
+  return true;
+}
+
+/**
+ * Restore SoT (+ layout) from a Download ▾ bundle.
+ * @param {string} text
+ * @param {string} label
+ * @param {{ via?: string }} [opts]
+ */
+function ingestBundleText(text, label, opts = {}) {
+  const parts = parseProjectBundle(text);
+  if (!parts.sotText && !parts.layoutYaml) {
+    setStatus(`Not a project bundle: ${label}`, "warn");
+    return;
+  }
+  if (parts.sotText) {
+    loadSotText(parts.sotText, label, {
+      via: opts.via,
+      auto: !parts.layoutYaml,
+      clearLayout: !parts.layoutYaml,
+    });
+  }
+  if (parts.layoutYaml) {
+    if (!parts.sotText && !netlist) {
+      setStatus("Bundle has layout but no SoT — open a SoT first", "warn");
+      return;
+    }
+    ingestLayoutText(parts.layoutYaml, label, opts);
+  }
+}
+
+/**
+ * Classify upload by name + content (bundle before plain SoT .md).
+ * @param {string} name
+ * @param {string} text
+ * @returns {'layout'|'bundle'|'sot'|'unknown'}
+ */
+function classifyUpload(name, text) {
+  const n = String(name || "");
+  if (LAYOUT_FILE_RE.test(n)) return "layout";
+
+  // Full project bundle (Download ▾) before plain SoT .md
+  const bundle = parseProjectBundle(text);
+  if (bundle.sotText && bundle.layoutYaml) return "bundle";
+
+  if (looksLikeLayoutYaml(text)) {
+    // Table + embedded layout section without both extractable parts → still SoT-ish
+    const hasTable = text.includes("|") || looksCsv(text);
+    if (hasTable && bundle.layoutYaml) return "bundle";
+    if (!hasTable) return "layout";
+  }
+
+  if (isSotFileName(n) || looksCsv(text) || text.includes("|")) return "sot";
+  if (looksLikeLayoutYaml(text)) return "layout";
+  return "unknown";
+}
+
+/**
+ * @param {File[]} files
+ * @param {{ via?: string }} [opts]
+ */
+async function ingestUploadFiles(files, opts = {}) {
+  const list = (files || []).filter(Boolean);
+  if (!list.length) return;
+
+  /** @type {{ file: File, text: string, kind: string }[]} */
+  const items = [];
+  for (const file of list) {
+    const text = await file.text();
+    items.push({ file, text, kind: classifyUpload(file.name, text) });
+  }
+
+  const bundles = items.filter((i) => i.kind === "bundle");
+  const layouts = items.filter((i) => i.kind === "layout");
+  const sots = items.filter((i) => i.kind === "sot");
+
+  if (bundles.length) {
+    await ingestBundleText(bundles[0].text, bundles[0].file.name, opts);
+    if (bundles.length > 1 || layouts.length || sots.length) {
+      setStatus(
+        `Opened bundle ${bundles[0].file.name}` +
+          (list.length > 1 ? ` (${list.length} files dropped — used bundle first)` : ""),
+        list.length > 1 ? "warn" : "ok"
+      );
+    }
+    return;
+  }
+
+  // Paired SoT + layout (typical resume: myboard.md + myboard_layout.yaml)
+  if (sots.length && layouts.length) {
+    loadSotText(sots[0].text, sots[0].file.name, {
+      via: opts.via,
+      auto: true,
+      clearLayout: true,
+    });
+    ingestLayoutText(layouts[0].text, layouts[0].file.name, opts);
+    if (sots.length > 1 || layouts.length > 1) {
+      setStatus(
+        `Loaded ${sots[0].file.name} + ${layouts[0].file.name} (${list.length} files)`,
+        "warn"
+      );
+    }
+    return;
+  }
+
+  if (layouts.length) {
+    ingestLayoutText(layouts[0].text, layouts[0].file.name, opts);
+    if (layouts.length > 1) {
+      setStatus(`Applied ${layouts[0].file.name} (${layouts.length} YAML files dropped)`, "warn");
+    }
+    return;
+  }
+
+  if (sots.length) {
+    await ingestSotFile(sots[0].file, opts);
+    if (sots.length > 1) {
+      setStatus(`Dropped ${sots.length} files — opening ${sots[0].file.name}`, "warn");
+    }
+    return;
+  }
+
+  setStatus(
+    `Unrecognized drop — use SoT (.md/.csv), layout (.yaml), or a project bundle`,
+    "warn"
+  );
 }
 
 function isSotFileName(name) {
   return SOT_FILE_RE.test(String(name || ""));
 }
 
-/** @param {File} file @param {number} n */
-async function peekText(file, n) {
-  try {
-    return await file.slice(0, n).text();
-  } catch {
-    return "";
-  }
-}
+/* ── Upload picker + folder memory + drag-and-drop (issues 007, 015) ─── */
 
-/* ── Upload picker + folder memory + drag-and-drop (issue 007) ─── */
-
-async function openSotUpload() {
+async function openProjectUpload() {
   if (typeof window.showOpenFilePicker === "function") {
     try {
-      await openSotFilePicker();
+      await openProjectFilePicker();
       return;
     } catch (err) {
       if (err && /** @type {DOMException} */ (err).name === "AbortError") return;
@@ -538,44 +754,51 @@ async function openSotUpload() {
   el.fileInput.click();
 }
 
-async function openSotFilePicker() {
+async function openProjectFilePicker() {
   const baseOpts = {
     id: "asciiWiring-sot",
     types: [
       {
-        description: "SoT tables",
+        description: "SoT, layout YAML, or bundle",
         accept: {
           "text/markdown": [".md", ".markdown"],
           "text/csv": [".csv"],
           "text/plain": [".txt"],
+          "text/yaml": [".yaml", ".yml"],
+          "application/yaml": [".yaml", ".yml"],
         },
       },
     ],
     excludeAcceptAllOption: false,
-    multiple: false,
+    multiple: true,
   };
 
   // startIn: last file (or its folder) so Chromium reopens that directory.
   // id alone is supposed to remember location; startIn + IDB handle is stronger.
-  let handle;
+  let handles;
   try {
     const opts = { ...baseOpts };
     if (lastSotFileHandle) opts.startIn = lastSotFileHandle;
-    [handle] = await window.showOpenFilePicker(opts);
+    handles = await window.showOpenFilePicker(opts);
   } catch (err) {
     if (err && /** @type {DOMException} */ (err).name === "AbortError") throw err;
     // Stale handle / bad startIn — retry once without it
     if (lastSotFileHandle) {
       lastSotFileHandle = null;
-      [handle] = await window.showOpenFilePicker(baseOpts);
+      handles = await window.showOpenFilePicker(baseOpts);
     } else {
       throw err;
     }
   }
-  lastSotFileHandle = handle;
-  void persistLastSotHandle(handle);
-  const file = await handle.getFile();
-  await ingestSotFile(file, { via: "upload" });
+  if (handles?.length) {
+    lastSotFileHandle = handles[0];
+    void persistLastSotHandle(handles[0]);
+  }
+  const files = [];
+  for (const h of handles || []) {
+    files.push(await h.getFile());
+  }
+  await ingestUploadFiles(files, { via: "upload" });
 }
 
 function openHandleDb() {
@@ -672,16 +895,11 @@ function initDragAndDropUpload() {
     showOverlay(false);
 
     const files = [...(ev.dataTransfer?.files || [])];
-    const sotFiles = files.filter((f) => isSotFileName(f.name));
-    const pick = sotFiles[0] || files[0];
-    if (!pick) {
-      setStatus("Drop a .md / .csv / .txt SoT file", "warn");
+    if (!files.length) {
+      setStatus("Drop a SoT, layout YAML, or project bundle", "warn");
       return;
     }
-    if (sotFiles.length > 1) {
-      setStatus(`Dropped ${sotFiles.length} files — opening ${pick.name}`, "warn");
-    }
-    await ingestSotFile(pick, { via: "drop" });
+    await ingestUploadFiles(files, { via: "drop" });
   });
 }
 
@@ -722,6 +940,9 @@ function regenerate(opts = {}) {
     netlist = buildNetlist(sotDoc);
     warnings = validateSot(sotDoc, netlist);
     netlist.warnings = warnings;
+
+    // Fresh pack or SoT rebuild: drop sticky corridors (issue 016)
+    if (opts.auto || !prevLayout) clearStickyRoutes();
 
     if (opts.auto || !prevLayout) {
       layoutDoc = autoLayout(netlist, { keepPositions: false });

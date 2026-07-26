@@ -36,11 +36,17 @@
         type="button"
         id="btn-upload"
         class="btn btn-ghost file-btn"
-        title="Open a SoT table (.md / .csv). Or drag a file onto the window."
+        title="Open SoT (.md/.csv), layout (.yaml), or a project bundle. Multi-select SoT+YAML to resume GTP. Or drag onto the window."
       >
-        Upload SoT
+        Upload
       </button>
-      <input type="file" id="file-input" accept=".md,.csv,.txt,.markdown,text/csv,text/markdown" hidden />
+      <input
+        type="file"
+        id="file-input"
+        accept=".md,.csv,.txt,.markdown,.yaml,.yml,text/csv,text/markdown,text/yaml"
+        multiple
+        hidden
+      />
       <span id="work-banner" class="work-banner hidden" title="Current SoT document"></span>
       <select id="example-select" class="select" title="Session documents and examples">
         <option value="">Documents…</option>
@@ -136,10 +142,10 @@
       aria-orientation="vertical"
       aria-label="Resize editor and diagram panes"
       aria-valuemin="20"
-      aria-valuemax="75"
+      aria-valuemax="95"
       aria-valuenow="40"
       tabindex="0"
-      title="Drag to resize panes · ←/→ keys"
+      title="Drag to resize panes · ←/→ keys · End = max SoT width"
     ></div>
 
     <!-- Right: full-height ASCII canvas -->
@@ -171,11 +177,12 @@
 
   <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
     <div class="drop-overlay-card">
-      <strong>Drop SoT table</strong>
-      <span class="muted">.md · .csv · .txt</span>
+      <strong>Drop SoT, layout, or bundle</strong>
+      <span class="muted">.md · .csv · .yaml · bundle · multi-file OK</span>
     </div>
   </div>
 
-  <script type="module" src="js/main.js"></script>
+  <!-- ?v= busts sticky module cache when EXAMPLES / app shell change -->
+  <script type="module" src="js/main.js?v=2026-07-26b"></script>
 </body>
 </html>

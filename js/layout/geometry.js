@@ -6,6 +6,9 @@
  *   ┌────┐      ┌─●──┐      ┌─●────┐
  *   ● R1 ●      ● R1 ●      ● R113 ●
  *   └────┘      └─●──┘      └─●────┘
+ *
+ * N/S cap labels are packed L→R with ≥1 space between neighbors (not
+ * pure even pin pitch, which can jam centered labels like AIN0AIN1).
  */
 
 /** @typedef {import('../model/netlist.js').Component} Component */
@@ -26,6 +29,59 @@
  *   compact: boolean
  * }} BoxGeom
  */
+
+/** Column span of one N/S cap entry (label text, or 1 for anonymous pin). */
+function capSpan(label) {
+  return Math.max(1, label.length);
+}
+
+/**
+ * Inner width needed for N/S labels packed L→R with one space between.
+ * @param {string[]} labels
+ */
+function capNeedFromLabels(labels) {
+  if (!labels.length) return 0;
+  let need = 0;
+  for (let i = 0; i < labels.length; i++) {
+    need += capSpan(labels[i]);
+    if (i < labels.length - 1) need += 1;
+  }
+  return need;
+}
+
+/**
+ * Place N or S border pins so centered interior labels do not abut.
+ * Extra inner width is split as side pad (centered group).
+ *
+ * @param {Edge} edge
+ * @param {Port[]} list
+ * @param {(p: Port) => string} labelOf
+ * @param {number} innerW
+ * @param {number} w
+ * @param {number} h
+ * @param {BoxGeom['pins']} pins
+ */
+function placeCapPins(edge, list, labelOf, innerW, w, h, pins) {
+  const n = list.length;
+  if (!n) return;
+  const ly = edge === "N" ? 0 : h - 1;
+  const labels = list.map(labelOf);
+  const spans = labels.map(capSpan);
+  const need = capNeedFromLabels(labels);
+  const extra = Math.max(0, innerW - need);
+  // Start of first label block inside the inner columns [1 .. w-2]
+  let x = 1 + Math.floor(extra / 2);
+
+  for (let i = 0; i < n; i++) {
+    const lab = labels[i];
+    const span = spans[i];
+    // Paint centers label on pin: start = lx - floor(len/2) → lx = start + floor(len/2)
+    let lx = lab ? x + Math.floor(lab.length / 2) : x;
+    lx = Math.max(1, Math.min(w - 2, lx));
+    pins.push({ port: list[i], edge, lx, ly, label: lab });
+    x += span + 1; // label (or pin col) + mandatory gap before next
+  }
+}
 
 /**
  * @param {Component} comp
@@ -66,8 +122,11 @@ function measurePassiveBox(comp) {
       leftLab + rightLab + (leftLab && rightLab ? 1 : 0) + name.length
     );
   }
-  const capNeed = (n, labW) => (n <= 1 ? Math.max(1, labW) : n * Math.max(labW, 1) + (n - 1));
-  innerW = Math.max(innerW, capNeed(nCount, namedN), capNeed(sCount, namedS));
+  innerW = Math.max(
+    innerW,
+    capNeedFromLabels(byEdge.N.map(labelOf)),
+    capNeedFromLabels(byEdge.S.map(labelOf))
+  );
 
   /*
    * Height modes:
@@ -155,22 +214,9 @@ function measurePassiveBox(comp) {
     });
   }
 
-  // N/S pins on borders
-  const placeCap = (edge, list) => {
-    const n = list.length;
-    if (!n) return;
-    const ly = edge === "N" ? 0 : h - 1;
-    for (let i = 0; i < n; i++) {
-      const p = list[i];
-      let lx;
-      if (n === 1) lx = 1 + Math.floor(innerW / 2);
-      else lx = 1 + Math.round(((i + 0.5) * innerW) / n - 0.5);
-      lx = Math.max(1, Math.min(w - 2, lx));
-      pins.push({ port: p, edge, lx, ly, label: labelOf(p) });
-    }
-  };
-  placeCap("N", byEdge.N);
-  placeCap("S", byEdge.S);
+  // N/S pins on borders — pack so centered labels keep ≥1 space
+  placeCapPins("N", byEdge.N, labelOf, innerW, w, h, pins);
+  placeCapPins("S", byEdge.S, labelOf, innerW, w, h, pins);
 
   // Title: centered on titleRow; if E/W labels exist on same row, squeeze name
   const titleCol = 1 + Math.max(0, Math.floor((innerW - name.length) / 2));
@@ -214,12 +260,12 @@ function measureModuleBox(comp) {
     innerW = Math.max(innerW, leftLab + 1 + rightLab + 1);
   }
 
-  const capNeed = (ports) => {
-    if (!ports.length) return 0;
-    const lw = Math.max(1, maxLab(ports));
-    return ports.length * lw + Math.max(0, ports.length - 1);
-  };
-  innerW = Math.max(innerW, capNeed(byEdge.N), capNeed(byEdge.S));
+  // N/S: sum of real label widths + 1-col gaps (not maxLab×n even pitch)
+  innerW = Math.max(
+    innerW,
+    capNeedFromLabels(byEdge.N.map(labelOf)),
+    capNeedFromLabels(byEdge.S.map(labelOf))
+  );
 
   const sideCount = Math.max(byEdge.W.length, byEdge.E.length, 0);
   const hasN = byEdge.N.length > 0;
@@ -277,21 +323,8 @@ function measureModuleBox(comp) {
     });
   });
 
-  const placeCap = (edge, list) => {
-    const n = list.length;
-    if (!n) return;
-    const ly = edge === "N" ? 0 : h - 1;
-    for (let i = 0; i < n; i++) {
-      const p = list[i];
-      let lx;
-      if (n === 1) lx = 1 + Math.floor(innerW / 2);
-      else lx = 1 + Math.round(((i + 0.5) * innerW) / n - 0.5);
-      lx = Math.max(1, Math.min(w - 2, lx));
-      pins.push({ port: p, edge, lx, ly, label: labelOf(p) });
-    }
-  };
-  placeCap("N", byEdge.N);
-  placeCap("S", byEdge.S);
+  placeCapPins("N", byEdge.N, labelOf, innerW, w, h, pins);
+  placeCapPins("S", byEdge.S, labelOf, innerW, w, h, pins);
 
   const titleCol = 1 + Math.max(0, Math.floor((innerW - name.length) / 2));
   const finalSLabel = hasS ? h - 2 : null;

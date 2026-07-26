@@ -5,6 +5,10 @@
  * - Crossing a foreign net places "/" (hop); stubs lengthen around hops
  * - Elbow characters derived only from same-net connectivity at a cell
  * - 2-pin fully-anonymous passives: pick convenient end per net
+ * - Sticky routes (issue 016):
+ *   - Phase 1: reuse prior per-net cells when all pins unmoved + path valid
+ *   - Phase 2: if some pins moved, keep corridor for unmoved pins and
+ *     routeJoin only the movers (rubber-band stretch) instead of full A*
  */
 
 import { measureBox, absolutePins, boundingBox, EDGE_DELTA } from "./geometry.js";
@@ -16,17 +20,69 @@ import { measureBox, absolutePins, boundingBox, EDGE_DELTA } from "./geometry.js
  *   art: string,
  *   html: string,
  *   width: number,
- *   height: number
+ *   height: number,
+ *   sticky?: { kept: string[], morph: string[], fresh: string[] }
  * }} RouteResult
  */
 
 /**
+ * @typedef {{
+ *   pinIds: string,
+ *   pinSig: string,
+ *   pins: Record<string, { x: number, y: number }>,
+ *   cells: { x: number, y: number }[]
+ * }} StickyNet
+ */
+
+/** Session-only sticky cache (cleared on auto-layout / new SoT). */
+/** @type {Map<string, StickyNet>} */
+let stickyByNet = new Map();
+
+/** Drop sticky paths (auto-layout, new document, explicit reset). */
+export function clearStickyRoutes() {
+  stickyByNet = new Map();
+}
+
+/** @returns {number} */
+export function stickyRouteCount() {
+  return stickyByNet.size;
+}
+
+/**
+ * Test/debug snapshot of sticky corridors.
+ * @returns {Record<string, { pinIds: string, pinSig: string, cellKey: string }>}
+ */
+export function getStickySnapshot() {
+  /** @type {Record<string, { pinIds: string, pinSig: string, cellKey: string }>} */
+  const out = {};
+  for (const [name, s] of stickyByNet) {
+    out[name] = {
+      pinIds: s.pinIds,
+      pinSig: s.pinSig,
+      cellKey: s.cells
+        .map((c) => `${c.x},${c.y}`)
+        .sort()
+        .join(";"),
+    };
+  }
+  return out;
+}
+
+/** @param {StickyNet|undefined} s @returns {Record<string, {x:number,y:number}>} */
+function stickyPinMap(s) {
+  if (s?.pins && typeof s.pins === "object") return s.pins;
+  return parsePinSig(s?.pinSig || "");
+}
+
+/**
  * @param {Netlist} netlist
- * @param {{ selected?: string|string[]|null }} [opts]
+ * @param {{ selected?: string|string[]|null, clearSticky?: boolean }} [opts]
  * @returns {RouteResult}
  */
 export function routeAndRender(netlist, opts = {}) {
   // Do not mutate pin walls here — user GTP edits must stick across rerenders.
+  if (opts.clearSticky) clearStickyRoutes();
+
   const selectedSet = new Set(
     Array.isArray(opts.selected)
       ? opts.selected
@@ -97,18 +153,192 @@ export function routeAndRender(netlist, opts = {}) {
   const signalNets = netlist.nets.filter((n) => !n.floating);
   const floatNets = netlist.nets.filter((n) => n.floating);
 
+  /** @type {string[]} */
+  const stickyKept = [];
+  /** @type {string[]} */
+  const stickyMorph = [];
+  /** @type {string[]} */
+  const stickyFresh = [];
+
+  // Classify signal nets (issue 016): full keep → morph → fresh A*.
+  /** @type {{ net: any, anchors: any[] }[]} */
+  const signalFresh = [];
+  /** @type {{ net: any, anchors: any[], cells: {x:number,y:number}[] }[]} */
+  const signalSticky = [];
+  /** @type {{ net: any, anchors: any[], cells: {x:number,y:number}[], moved: any[], unmoved: any[] }[]} */
+  const signalMorph = [];
+
   for (const net of signalNets) {
     const anchors = resolveAnchors(net, pinMap, netlist);
     if (anchors.length < 2) continue;
-    routeSignalNet(grid, meta, netAt, blocked, pinKeys, pinOwner, anchors, width, height, net.name, netlist);
+    const pinIds = pinIdSignature(anchors);
+    const pinSig = pinPosSignature(anchors);
+    const prev = stickyByNet.get(net.name);
+    if (prev && prev.pinIds === pinIds && prev.cells.length) {
+      if (
+        prev.pinSig === pinSig &&
+        stickyPathValid(prev.cells, anchors, blocked, pinOwner, net.name, width, height)
+      ) {
+        signalSticky.push({ net, anchors, cells: prev.cells });
+        continue;
+      }
+      const morph = tryMorphSticky(
+        prev,
+        anchors,
+        blocked,
+        pinOwner,
+        net.name,
+        width,
+        height
+      );
+      if (morph) {
+        signalMorph.push({ net, anchors, ...morph });
+        continue;
+      }
+    }
+    signalFresh.push({ net, anchors });
+  }
+
+  for (const { net, anchors, cells } of signalSticky) {
+    paintStickyCells(grid, meta, netAt, cells, anchors, pinKeys, blocked, net.name, width, height);
+    stickyKept.push(net.name);
+  }
+  for (const { net, anchors, cells, moved, unmoved } of signalMorph) {
+    // Paint trunk for unmoved pins; movers join onto it (stretch / local spur).
+    paintStickyCells(grid, meta, netAt, cells, unmoved, pinKeys, blocked, net.name, width, height);
+    for (const pin of moved) {
+      routeJoin(grid, meta, netAt, blocked, pinKeys, pinOwner, pin, width, height, net.name);
+    }
+    // Safety: if an unmoved pin lost contact, fall back to full route for this net
+    const ok = unmoved.every((a) => pinTouchesNet(a, netAt, net.name, width, height));
+    if (!ok) {
+      // Wipe this net's cells and re-route fully
+      clearNetCells(grid, meta, netAt, net.name, width, height, pinKeys);
+      routeSignalNet(
+        grid,
+        meta,
+        netAt,
+        blocked,
+        pinKeys,
+        pinOwner,
+        anchors,
+        width,
+        height,
+        net.name,
+        netlist
+      );
+      stickyFresh.push(net.name);
+    } else {
+      stickyMorph.push(net.name);
+    }
+  }
+  for (const { net, anchors } of signalFresh) {
+    routeSignalNet(
+      grid,
+      meta,
+      netAt,
+      blocked,
+      pinKeys,
+      pinOwner,
+      anchors,
+      width,
+      height,
+      net.name,
+      netlist
+    );
+    stickyFresh.push(net.name);
   }
 
   for (const net of floatNets) {
     const anchors = resolveAnchors(net, pinMap, netlist);
     if (!anchors.length) continue;
     const { wired, stubbed } = hybridPartition(anchors, netlist);
-    for (const [a, b] of wired) {
-      routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, height, net.name);
+    if (wired.length) {
+      const pinIds = pinIdSignature(anchors);
+      const pinSig = pinPosSignature(anchors);
+      const prev = stickyByNet.get(net.name);
+      const wiredAnchors = [...new Set(wired.flat())];
+      if (prev && prev.pinIds === pinIds && prev.cells.length) {
+        if (
+          prev.pinSig === pinSig &&
+          stickyPathValid(prev.cells, wiredAnchors, blocked, pinOwner, net.name, width, height)
+        ) {
+          paintStickyCells(
+            grid,
+            meta,
+            netAt,
+            prev.cells,
+            wiredAnchors,
+            pinKeys,
+            blocked,
+            net.name,
+            width,
+            height
+          );
+          stickyKept.push(net.name);
+        } else {
+          const morph = tryMorphSticky(
+            prev,
+            wiredAnchors,
+            blocked,
+            pinOwner,
+            net.name,
+            width,
+            height
+          );
+          if (morph) {
+            paintStickyCells(
+              grid,
+              meta,
+              netAt,
+              morph.cells,
+              morph.unmoved,
+              pinKeys,
+              blocked,
+              net.name,
+              width,
+              height
+            );
+            for (const pin of morph.moved) {
+              routeJoin(
+                grid,
+                meta,
+                netAt,
+                blocked,
+                pinKeys,
+                pinOwner,
+                pin,
+                width,
+                height,
+                net.name
+              );
+            }
+            stickyMorph.push(net.name);
+          } else {
+            for (const [a, b] of wired) {
+              routePair(
+                grid,
+                meta,
+                netAt,
+                blocked,
+                pinKeys,
+                pinOwner,
+                a,
+                b,
+                width,
+                height,
+                net.name
+              );
+            }
+            stickyFresh.push(net.name);
+          }
+        }
+      } else {
+        for (const [a, b] of wired) {
+          routePair(grid, meta, netAt, blocked, pinKeys, pinOwner, a, b, width, height, net.name);
+        }
+        stickyFresh.push(net.name);
+      }
     }
     for (const a of stubbed) stubs.push({ anchor: a, name: net.name });
   }
@@ -121,6 +351,35 @@ export function routeAndRender(netlist, opts = {}) {
 
   // Remove orphan spurs past elbows (degree-1 wire tips not at pins/labels)
   pruneDanglingWires(grid, meta, netAt, pinKeys, width, height);
+
+  // Rebuild sticky cache from final painted nets (post-prune)
+  /** @type {Map<string, StickyNet>} */
+  const nextSticky = new Map();
+  for (const net of signalNets) {
+    const anchors = resolveAnchors(net, pinMap, netlist);
+    if (anchors.length < 2) continue;
+    const cells = harvestNetCells(netAt, width, height, net.name);
+    if (!cells.length) continue;
+    nextSticky.set(net.name, {
+      pinIds: pinIdSignature(anchors),
+      pinSig: pinPosSignature(anchors),
+      pins: pinPosMap(anchors),
+      cells,
+    });
+  }
+  for (const net of floatNets) {
+    const anchors = resolveAnchors(net, pinMap, netlist);
+    if (!anchors.length) continue;
+    const cells = harvestNetCells(netAt, width, height, net.name);
+    if (!cells.length) continue;
+    nextSticky.set(net.name, {
+      pinIds: pinIdSignature(anchors),
+      pinSig: pinPosSignature(anchors),
+      pins: pinPosMap(anchors),
+      cells,
+    });
+  }
+  stickyByNet = nextSticky;
 
   // Stamp components last
   for (const c of netlist.components) {
@@ -135,7 +394,449 @@ export function routeAndRender(netlist, opts = {}) {
     }
   }
 
-  return { width, height, ...gridToOutput(grid, meta, width, height) };
+  return {
+    width,
+    height,
+    sticky: { kept: stickyKept, morph: stickyMorph, fresh: stickyFresh },
+    ...gridToOutput(grid, meta, width, height),
+  };
+}
+
+/* ── sticky routes (016 phase 1 + 2) ──────────────────────────── */
+
+/** @param {any[]} anchors */
+function pinIdSignature(anchors) {
+  return anchors
+    .map((a) => `${a.component}::${a.portId}`)
+    .sort()
+    .join("|");
+}
+
+/** @param {any[]} anchors */
+function pinPosSignature(anchors) {
+  return anchors
+    .map((a) => `${a.component}::${a.portId}@${a.x},${a.y}`)
+    .sort()
+    .join("|");
+}
+
+/** @param {any[]} anchors */
+function pinPosMap(anchors) {
+  /** @type {Record<string, {x:number,y:number}>} */
+  const m = {};
+  for (const a of anchors) {
+    m[`${a.component}::${a.portId}`] = { x: a.x, y: a.y };
+  }
+  return m;
+}
+
+/** @param {string} pinSig */
+function parsePinSig(pinSig) {
+  /** @type {Record<string, {x:number,y:number}>} */
+  const m = {};
+  if (!pinSig) return m;
+  for (const part of pinSig.split("|")) {
+    const at = part.lastIndexOf("@");
+    if (at < 0) continue;
+    const id = part.slice(0, at);
+    const [xs, ys] = part.slice(at + 1).split(",");
+    const x = Number(xs);
+    const y = Number(ys);
+    if (id && Number.isFinite(x) && Number.isFinite(y)) m[id] = { x, y };
+  }
+  return m;
+}
+
+/**
+ * Phase 2: same pin set, some positions changed — keep corridor for unmoved
+ * pins and return movers to routeJoin onto it.
+ * @param {StickyNet} prev
+ * @param {any[]} anchors
+ * @param {boolean[][]} blocked
+ * @param {Map<string,string>} pinOwner
+ * @param {string} netName
+ * @param {number} width
+ * @param {number} height
+ * @returns {{ cells: {x:number,y:number}[], moved: any[], unmoved: any[] }|null}
+ */
+function tryMorphSticky(prev, anchors, blocked, pinOwner, netName, width, height) {
+  const prevPins = stickyPinMap(prev);
+  /** @type {any[]} */
+  const unmoved = [];
+  /** @type {any[]} */
+  const moved = [];
+  for (const a of anchors) {
+    const id = `${a.component}::${a.portId}`;
+    const old = prevPins[id];
+    if (old && old.x === a.x && old.y === a.y) unmoved.push(a);
+    else moved.push(a);
+  }
+  if (!moved.length || !unmoved.length) return null;
+
+  // Keep prior cells that are still clear of foreign obstacles/pins
+  /** @type {{x:number,y:number}[]} */
+  const valid = [];
+  for (const c of prev.cells) {
+    if (!inB(c.x, c.y, width, height)) continue;
+    const po = pinOwner.get(key(c.x, c.y));
+    if (po && po !== netName) continue;
+    if (blocked[c.y][c.x] && po !== netName) continue;
+    valid.push(c);
+  }
+  if (!valid.length) return null;
+
+  /** @type {Set<string>} */
+  let set = new Set(valid.map((c) => key(c.x, c.y)));
+  for (const a of unmoved) {
+    if (!inB(a.x, a.y, width, height)) return null;
+    set.add(key(a.x, a.y));
+  }
+
+  // Restrict to cells reachable from unmoved pins
+  set = stickyReachableFrom(unmoved, set);
+  if (!unmoved.every((a) => pinTouchesSticky(a, set))) return null;
+
+  if (unmoved.length >= 2) {
+    // Drop spurs that only served old positions of moved pins
+    set = pruneStickySpurs(unmoved, set);
+    if (!stickyAnchorsConnected(unmoved, set)) return null;
+  }
+  // unmoved.length === 1: keep full reachable corridor (join movers; prune later)
+
+  /** @type {{x:number,y:number}[]} */
+  const cells = [];
+  for (const k of set) {
+    const [xs, ys] = k.split(",");
+    const x = Number(xs);
+    const y = Number(ys);
+    // Skip pure pin keys with no wire history unless they were painted
+    if (prev.cells.some((c) => c.x === x && c.y === y)) cells.push({ x, y });
+  }
+  if (!cells.length) return null;
+
+  // Trunk must still touch every unmoved pin
+  const cellSet = new Set(cells.map((c) => key(c.x, c.y)));
+  for (const a of unmoved) cellSet.add(key(a.x, a.y));
+  if (!unmoved.every((a) => pinTouchesSticky(a, cellSet))) return null;
+
+  return { cells, moved, unmoved };
+}
+
+/** @param {any[]} anchors @param {Set<string>} set */
+function stickyReachableFrom(anchors, set) {
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const seen = new Set();
+  const q = [];
+  for (const a of anchors) {
+    const seeds = [key(a.x, a.y)];
+    for (const [dx, dy] of dirs) seeds.push(key(a.x + dx, a.y + dy));
+    const d = EDGE_DELTA[a.edge] || EDGE_DELTA.E;
+    seeds.push(key(a.x + d.dx, a.y + d.dy));
+    for (const sk of seeds) {
+      if (!set.has(sk) && sk !== key(a.x, a.y)) continue;
+      if (seen.has(sk)) continue;
+      // Always allow the pin cell even if not in wire set
+      seen.add(sk);
+      const [xs, ys] = sk.split(",");
+      q.push({ x: Number(xs), y: Number(ys) });
+    }
+    // Pin cell always in search even if not in set
+    const pk = key(a.x, a.y);
+    if (!seen.has(pk)) {
+      seen.add(pk);
+      q.push({ x: a.x, y: a.y });
+    }
+  }
+  let qi = 0;
+  while (qi < q.length) {
+    const cur = q[qi++];
+    for (const [dx, dy] of dirs) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      const nk = key(nx, ny);
+      if (seen.has(nk) || !set.has(nk)) continue;
+      seen.add(nk);
+      q.push({ x: nx, y: ny });
+    }
+  }
+  // Return wire cells + anything reached (intersect with set, keep pin keys out of wire list via caller)
+  /** @type {Set<string>} */
+  const out = new Set();
+  for (const k of seen) {
+    if (set.has(k)) out.add(k);
+  }
+  for (const a of anchors) out.add(key(a.x, a.y));
+  return out;
+}
+
+/**
+ * Remove degree-1 chains that are not unmoved pin terminals (old join spurs).
+ * @param {any[]} anchors
+ * @param {Set<string>} set
+ */
+function pruneStickySpurs(anchors, set) {
+  /** @type {Set<string>} */
+  const terminals = new Set();
+  for (const a of anchors) {
+    terminals.add(key(a.x, a.y));
+    for (const [dx, dy] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const tk = key(a.x + dx, a.y + dy);
+      if (set.has(tk)) terminals.add(tk);
+    }
+  }
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const s = new Set(set);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const k of [...s]) {
+      if (terminals.has(k)) continue;
+      const [xs, ys] = k.split(",");
+      const x = Number(xs);
+      const y = Number(ys);
+      let deg = 0;
+      for (const [dx, dy] of dirs) {
+        if (s.has(key(x + dx, y + dy))) deg++;
+      }
+      if (deg <= 1) {
+        s.delete(k);
+        changed = true;
+      }
+    }
+  }
+  return s;
+}
+
+/** @param {any[]} anchors @param {Set<string>} set */
+function stickyAnchorsConnected(anchors, set) {
+  if (anchors.length < 2) return true;
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  const start = anchors[0];
+  const seen = new Set([key(start.x, start.y)]);
+  const q = [{ x: start.x, y: start.y }];
+  let qi = 0;
+  while (qi < q.length) {
+    const cur = q[qi++];
+    for (const [dx, dy] of dirs) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      const nk = key(nx, ny);
+      if (seen.has(nk)) continue;
+      // Walk through set or onto other anchor cells
+      const isAnchor = anchors.some((a) => a.x === nx && a.y === ny);
+      if (!set.has(nk) && !isAnchor) continue;
+      seen.add(nk);
+      q.push({ x: nx, y: ny });
+    }
+  }
+  return anchors.every((a) => seen.has(key(a.x, a.y)));
+}
+
+/**
+ * Erase painted cells of a net (morph fallback before full re-route).
+ * @param {string[][]} grid
+ * @param {string[][]} meta
+ * @param {(string|null)[][]} netAt
+ * @param {string} netName
+ * @param {number} width
+ * @param {number} height
+ * @param {Set<string>} pinKeys
+ */
+function clearNetCells(grid, meta, netAt, netName, width, height, pinKeys) {
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (netAt[y][x] !== netName) continue;
+      if (pinKeys.has(key(x, y))) continue;
+      grid[y][x] = " ";
+      meta[y][x] = "";
+      netAt[y][x] = null;
+    }
+  }
+}
+
+/**
+ * @param {(string|null)[][]} netAt
+ * @param {number} width
+ * @param {number} height
+ * @param {string} netName
+ */
+function harvestNetCells(netAt, width, height, netName) {
+  /** @type {{x:number,y:number}[]} */
+  const cells = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (netAt[y][x] === netName) cells.push({ x, y });
+    }
+  }
+  return cells;
+}
+
+/**
+ * Prior path is reusable only if it stays clear of foreign obstacles/pins and
+ * still orthogonally connects every anchor of the net.
+ * @param {{x:number,y:number}[]} cells
+ * @param {any[]} anchors
+ * @param {boolean[][]} blocked
+ * @param {Map<string,string>} pinOwner
+ * @param {string} netName
+ * @param {number} width
+ * @param {number} height
+ */
+function stickyPathValid(cells, anchors, blocked, pinOwner, netName, width, height) {
+  if (!cells.length || !anchors.length) return false;
+
+  for (const c of cells) {
+    if (!inB(c.x, c.y, width, height)) return false;
+    const po = pinOwner.get(key(c.x, c.y));
+    if (po && po !== netName) return false;
+    if (blocked[c.y][c.x] && po !== netName) return false;
+  }
+
+  /** @type {Set<string>} */
+  const set = new Set(cells.map((c) => key(c.x, c.y)));
+  for (const a of anchors) {
+    if (!inB(a.x, a.y, width, height)) return false;
+    set.add(key(a.x, a.y));
+    // Pin must touch the sticky corridor (cell or ortho neighbor in set)
+    if (!pinTouchesSticky(a, set)) return false;
+  }
+
+  // One connected component covering all anchors
+  const start = anchors[0];
+  const sk = key(start.x, start.y);
+  const seen = new Set([sk]);
+  const q = [{ x: start.x, y: start.y }];
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ];
+  let qi = 0;
+  while (qi < q.length) {
+    const cur = q[qi++];
+    for (const [dx, dy] of dirs) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      const nk = key(nx, ny);
+      if (seen.has(nk) || !set.has(nk)) continue;
+      seen.add(nk);
+      q.push({ x: nx, y: ny });
+    }
+  }
+  for (const a of anchors) {
+    if (!seen.has(key(a.x, a.y))) return false;
+  }
+  return true;
+}
+
+/** @param {any} pin @param {Set<string>} set */
+function pinTouchesSticky(pin, set) {
+  if (set.has(key(pin.x, pin.y))) return true;
+  for (const [dx, dy] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]) {
+    if (set.has(key(pin.x + dx, pin.y + dy))) return true;
+  }
+  const d = EDGE_DELTA[pin.edge] || EDGE_DELTA.E;
+  if (set.has(key(pin.x + d.dx, pin.y + d.dy))) return true;
+  return false;
+}
+
+/**
+ * Paint a prior cell set; glyph dirs come from orthogonal neighbors in the set.
+ * @param {string[][]} grid
+ * @param {string[][]} meta
+ * @param {(string|null)[][]} netAt
+ * @param {{x:number,y:number}[]} cells
+ * @param {any[]} anchors
+ * @param {Set<string>} pinKeys
+ * @param {boolean[][]} blocked
+ * @param {string} netName
+ * @param {number} width
+ * @param {number} height
+ */
+function paintStickyCells(
+  grid,
+  meta,
+  netAt,
+  cells,
+  anchors,
+  pinKeys,
+  blocked,
+  netName,
+  width,
+  height
+) {
+  /** @type {Set<string>} */
+  const set = new Set(cells.map((c) => key(c.x, c.y)));
+  for (const a of anchors) set.add(key(a.x, a.y));
+
+  const dirs4 = [
+    [1, 0, "E"],
+    [-1, 0, "W"],
+    [0, 1, "S"],
+    [0, -1, "N"],
+  ];
+
+  for (const c of cells) {
+    if (!inB(c.x, c.y, width, height)) continue;
+    const k = key(c.x, c.y);
+    if (pinKeys.has(k)) continue;
+    if (blocked[c.y][c.x]) continue;
+
+    const existingNet = netAt[c.y][c.x];
+    if (existingNet && existingNet !== netName) {
+      grid[c.y][c.x] = "/";
+      meta[c.y][c.x] = "wire hop";
+      // Do not claim netAt — hop sits on foreign net
+      continue;
+    }
+
+    /** @type {Set<string>} */
+    const d = new Set();
+    for (const [dx, dy, name] of dirs4) {
+      if (set.has(key(c.x + dx, c.y + dy))) d.add(name);
+    }
+    if (d.size === 0) continue;
+    if (d.size === 1) {
+      const only = [...d][0];
+      if (only === "E" || only === "W") {
+        d.add("E");
+        d.add("W");
+      } else {
+        d.add("N");
+        d.add("S");
+      }
+    }
+    if (existingNet === netName) mergeCharDirs(d, grid[c.y][c.x]);
+    grid[c.y][c.x] = dirsToChar(d);
+    meta[c.y][c.x] = "wire";
+    netAt[c.y][c.x] = netName;
+  }
 }
 
 /* ── anchors / hybrid ─────────────────────────────────────────── */

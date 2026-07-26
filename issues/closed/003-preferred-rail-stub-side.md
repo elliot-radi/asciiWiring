@@ -4,11 +4,11 @@
 - **Type:** enhancement
 - **Opened:** 2026-07-26
 - **Closed:** 2026-07-26
-- **Refs:** `examples/table03c.md`, `examples/table04.md`
+- **Refs:** `examples/table03.md`, `examples/table04.md`
 
 ## Repro
 
-1. Auto-layout table03c (MCU with `°3.3V` and `°GND`, signal nets going downward).
+1. Auto-layout table03 (MCU with `°3.3V` and `°GND`, signal nets going downward).
 2. Inspect MCU port walls for floating nets.
 
 ## Expected
@@ -25,4 +25,4 @@ OK-ish but split: e.g. `3.3V` on N and `GND` on S, competing with downward signa
 
 ## Verify
 
-- table03c / table04: MCU `3v3`/`GND`/`5V` banked on E (or outer wall), not N+S split by default
+- table03 / table04: MCU `3v3`/`GND`/`5V` banked on E (or outer wall), not N+S split by default

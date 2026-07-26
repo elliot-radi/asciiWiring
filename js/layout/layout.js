@@ -145,6 +145,59 @@ export function toYaml(layout, opts = {}) {
 }
 
 /**
+ * True if text looks like a layout dossier (components + x/y or sides).
+ * @param {string} text
+ */
+export function looksLikeLayoutYaml(text) {
+  const t = String(text || "")
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n");
+  if (!/(^|\n)components:\s*(\n|$)/.test(t)) return false;
+  // Prefer real packing fields over a random YAML map named components
+  return /^\s{2,}x:\s*-?\d+\s*$/m.test(t) || /^\s{2,}sides:\s*$/m.test(t);
+}
+
+/**
+ * Compare layout IR to a live netlist before apply (user-facing notes).
+ * @param {import('../model/netlist.js').Netlist} netlist
+ * @param {LayoutDoc} layout
+ * @returns {string[]}
+ */
+export function layoutApplyNotes(netlist, layout) {
+  /** @type {string[]} */
+  const notes = [];
+  if (!layout?.components) {
+    notes.push("layout has no components map");
+    return notes;
+  }
+  const nlNames = new Set(netlist.components.map((c) => c.name));
+  const layoutNames = Object.keys(layout.components);
+  const unknown = layoutNames.filter((n) => !nlNames.has(n));
+  if (unknown.length) {
+    notes.push(`ignored unknown component(s): ${unknown.join(", ")}`);
+  }
+  const missing = netlist.components
+    .filter((c) => !layout.components[c.name])
+    .map((c) => c.name);
+  if (missing.length) {
+    notes.push(`will auto-place missing component(s): ${missing.join(", ")}`);
+  }
+  for (const c of netlist.components) {
+    const cl = layout.components[c.name];
+    if (!cl?.sides) continue;
+    const ports = new Set(c.ports.map((p) => p.id));
+    for (const e of EDGES) {
+      for (const pid of cl.sides[e] || []) {
+        if (!ports.has(pid)) {
+          notes.push(`${c.name}: ignored unknown port "${pid}"`);
+        }
+      }
+    }
+  }
+  return notes;
+}
+
+/**
  * Minimal YAML parser for our layout dossier shape.
  * @param {string} text
  * @returns {LayoutDoc}

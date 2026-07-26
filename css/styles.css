@@ -279,14 +279,15 @@ body {
   display: none !important;
 }
 
-/* Workspace — left | splitter | art; --left-pct set by JS (default ~40%) */
+/* Workspace — left | splitter | art; --left-pct set by JS (default ~40%)
+ * Art min is a thin strip (~48px) so left can reach ~95% (issue 012). */
 .workspace {
   flex: 1;
   display: grid;
   grid-template-columns:
     minmax(220px, calc(var(--left-pct, 40) * 1%))
     6px
-    minmax(280px, 1fr);
+    minmax(48px, 1fr);
   gap: 0;
   min-height: 0;
   overflow: hidden;
@@ -461,11 +462,12 @@ body {
   color: var(--text-muted) !important;
 }
 
-/* SoT editor */
+/* SoT editor — keep table rows on one line; H-scroll when wide (issue 013) */
 .sot-editor {
   flex: 1;
   width: 100%;
   min-height: 200px;
+  min-width: 0;
   resize: none;
   border: none;
   padding: 0.85rem 1rem;
@@ -475,6 +477,11 @@ body {
   font-size: 12.5px;
   line-height: 1.5;
   tab-size: 2;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+  overflow-x: auto;
+  overflow-y: auto;
 }
 
 .sot-editor:focus {

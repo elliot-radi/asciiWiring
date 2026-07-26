@@ -18,9 +18,10 @@ SoT (electrical)  →  Layout YAML (geometric)  →  ASCII art
 
 - Browser GUI — **SoT | Geometry** left tabs, full-height ASCII canvas
 - Upload / edit / download SoT as **Markdown table** or **CSV** (convert either way)
-- **Layout YAML** dossier (`x/y`, walls, pin order) — downloadable; merge-kept across SoT edits
+- **Layout YAML** dossier (`x/y`, walls, pin order) — download **and upload**; multi-file SoT+YAML or project **bundle** to resume GTP across tabs
 - Modules as labeled boxes; ports on N/E/S/W
 - Orthogonal wires + **`/`** hops; **`°` nets** hybrid rails vs short stubs
+- **Stable routes under small Geometry nudges** (session sticky + pin-move morph — bully boxes, corridors hold)
 - Passives: `x` → `anon_N`, `(LABEL)` optional
 - **Bridges:** component on `FOO` **and** `FOO'` → TB/jack (N/S, bottom pack)
 - Session documents (tab-local); downloads named from SoT stem (`myboard_art.md`, …)
@@ -64,7 +65,7 @@ Rows = nets; columns = components; cells = port names.
 
 Footnotes after the table are preserved. Trailing prime on net names: `'` `’` `′` (and `` ` ``).
 
-### Bridge example (table03c)
+### Bridge example (table03)
 
 ```text
 TPO  — on-board side (MCU, R1)
@@ -72,16 +73,16 @@ TPO' — off-board side (through TB1 to N1)
 GND / GND' similarly through TB2
 ```
 
-See `examples/table03c.md`.
+See `examples/table03.md`.
 
 ## GUI workflow
 
-1. Open an **example** or **upload** a SoT (session keeps it for the tab). Drag-and-drop onto the window also works.
+1. Open an **example** or **Upload** a SoT, layout YAML, or project bundle (drag-and-drop works; multi-select SoT+YAML resumes placement).
 2. **Generate** / edit SoT — art updates; layout merges when possible.
-3. **Geometry** tab (or click a box): nudge XY, walls, pin order; live re-route. Ctrl/⌘-click for multi-select move.
+3. **Geometry** tab (or click a box): nudge XY, walls, pin order; live re-route. Ctrl/⌘-click multi-select. Small nudges keep/morph routes instead of thrashing them.
 4. **Download** `{stem}_art.md`, `{stem}_sot.md`, `{stem}_layout.yaml`, or bundle.
 
-Left pane: **SoT table** | **Geometry** (drag the splitter to resize). Right pane: ASCII canvas only.
+Left pane: **SoT table** | **Geometry** (drag the splitter — left up to ~95%). Right pane: ASCII canvas only.
 
 Full walkthrough: [docs/user_guide.md](docs/user_guide.md).
 
@@ -112,10 +113,10 @@ asciiWiring/
 
 ## Design notes
 
-- SoT is electrical truth; layout YAML is packing truth; art is a view.
+- SoT is electrical truth; layout YAML is packing truth; art is a view (routes are derived, with session sticky/morph under edits).
 - Pin order: **N/S = L→R**, **E/W = T→B**. Box size is derived.
 - `°` nets rail only when pins **face** each other; otherwise short stubs.
-- Auto-layout is best-effort — GTP (Geometry tweak panel) is first-class. Download layout YAML, SoT, and art anytime.
+- Auto-layout is best-effort — GTP is first-class. Download layout YAML, SoT, and art anytime; re-upload layout/bundle to resume geometry.
 
 More detail: [`docs/user_guide.md`](docs/user_guide.md), [`docs/STATUS.md`](docs/STATUS.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), [`AGENTS.md`](AGENTS.md).
 
